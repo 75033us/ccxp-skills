@@ -18,6 +18,8 @@
 #   rate r = (u - u0) / (now - t0), where (t0, u0) is the LATEST sample at least USAGE_MODE_SPAN = c old (the window start,
 #            u0 = 0, is a sample too); with no such sample (e < c) r = u / c.   A trailing span is never shorter than c, so a
 #            burst of 5% in the first 2 minutes counts as 5% per 30 minutes (DAY) and the marker stays on cell 10.
+#            A fall of more than 1 point between samples (plan upgraded mid-window) restarts the history: only the samples
+#            after the last fall count; none old enough: the earliest of them, over at least c; none at all: r = 0.
 #   projected runout from window start T = e + (1 - u) / r  (r <= 0 or no usage: the window end or later)
 #   marker p = min(10, 10 * T / W) in cells (cell k = k tenths of W); drawn at round(p), at least 1; u >= 1: p = 10 * e / W
 #   colour (d100000190, amended by T20261220-896827 and d100000224): RED when f >= p, the fill has reached the projected run-out itself, no
@@ -73,9 +75,14 @@ function um-compute() {
           | (.resets - .W) as $start
           | ($now - $start) as $e
           | (.used / 100) as $u
-          | ([{t: $start, u: 0}] + [.samples[] | {t: (if .t < $start then $start else .t end), u: .u}]) as $pts
-          | ([$pts[] | select(.t <= $now - $w.span)] | last) as $ref
-          | (if $ref != null and ($now - $ref.t) > 0 then (($u - $ref.u / 100) / ($now - $ref.t)) else ($u / (if $w.span > $c then $w.span else $c end)) end) as $r0
+          | [.samples[] | {t: (if .t < $start then $start else .t end), u: .u}] as $s
+          | ($s + [{u: .used}]) as $seq
+          | ([range(0; $s | length) | select($seq[.].u - $seq[. + 1].u > 1)] | last) as $fall
+          | (if $fall == null then [{t: $start, u: 0}] + $s else $s[$fall + 1:] end) as $pts
+          | (([$pts[] | select(.t <= $now - $w.span)] | last) // (if $fall != null then $pts[0] else null end)) as $ref
+          | (if $ref != null and ($now - $ref.t) > 0 then (($u - $ref.u / 100) / ([$now - $ref.t, $w.span] | max))
+             elif $fall != null then 0
+             else ($u / (if $w.span > $c then $w.span else $c end)) end) as $r0
           | (if $r0 < 0 then 0 else $r0 end) as $rate
           | (if $u >= 1 then $e
              elif $rate <= 1e-12 then (.W * 10)

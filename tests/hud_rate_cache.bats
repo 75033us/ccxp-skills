@@ -154,3 +154,78 @@ both='{"five_hour":{"used_percentage":23.5,"resets_at":1800004000},"seven_day":{
   run jq -c '.five_hour' "$F"
   [ "$output" = '{"used_percentage":3}' ]
 }
+
+# ---- a drop inside one window (plan upgrade): the newer reading wins. read_at is when a session saw its reading change ----
+
+# put NOW USED [READ_AT]: one write of the seven-day window, as a session would send it at NOW
+put() {
+  local at=""
+  [ -z "${3:-}" ] || at="\"read_at\":$3,"
+  HUD_RATE_NOW="$1" bash "$RC" write <<<"{$at\"seven_day\":{\"used_percentage\":$2,\"resets_at\":1800300000}}"
+}
+stored() { jq -r '.seven_day.used_percentage' "$F"; }
+
+@test "drop: a newer reading with a lower percent replaces the old one in the same window (plan upgrade)" {
+  put 1800000000 74 1800000000
+  put 1800000600 0 1800000600
+  [ "$(stored)" = 0 ]
+  [ "$(jq -r '.seven_day.read_at' "$F")" = 1800000600 ]
+}
+
+@test "drop: a newer reading also replaces a stored value that carries no reading time (file from an older version)" {
+  printf '%s' '{"seven_day":{"used_percentage":74,"resets_at":1800300000}}' | bash "$RC" write
+  put 1800000600 0 1800000600
+  [ "$(stored)" = 0 ]
+}
+
+@test "drop: an idle session with an old higher number does not bring it back" {
+  put 1800000000 74 1800000000
+  put 1800000600 0 1800000600
+  put 1800000660 74 1800000000   # idle session, rewrites what it saw before the upgrade
+  put 1800000720 74              # a session that never saw its reading change (just loaded)
+  [ "$(stored)" = 0 ]
+}
+
+@test "drop: an idle session with an old smaller number still loses to a newer reading" {
+  put 1800000600 74 1800000600
+  put 1800000660 40 1800000000
+  put 1800000720 40
+  [ "$(stored)" = 74 ]
+}
+
+@test "drop: normal growth after it is stored" {
+  put 1800000000 74 1800000000
+  put 1800000600 0 1800000600
+  put 1800000900 3 1800000900
+  [ "$(stored)" = 3 ]
+}
+
+@test "drop: without any reading time the higher percent stays, as before" {
+  put 1800000000 74
+  put 1800000600 0
+  [ "$(stored)" = 74 ]
+}
+
+@test "drop: a reading time in the future is ignored" {
+  put 1800000000 74 1800000000
+  put 1800000600 0 1800009999
+  [ "$(stored)" = 74 ]
+}
+
+@test "drop: a new window still wins, whatever the reading times; one window missing is carried over" {
+  put 1800000000 74 1800000000
+  HUD_RATE_NOW=1800000600 bash "$RC" write <<<'{"read_at":1799990000,"seven_day":{"used_percentage":2,"resets_at":1800900000}}'
+  [ "$(stored)" = 2 ]
+  HUD_RATE_NOW=1800000700 bash "$RC" write <<<'{"read_at":1800000700,"five_hour":{"used_percentage":9,"resets_at":1800004000}}'
+  [ "$(stored)" = 2 ]
+  [ "$(jq -r '.five_hour.used_percentage' "$F")" = 9 ]
+  [ "$(jq -r '.seven_day.read_at' "$F")" = 1799990000 ]
+}
+
+@test "drop: the history log takes the accepted lower percent, not the idle session's higher one" {
+  put 1800000000 74 1800000000
+  put 1800003600 0 1800003600
+  put 1800007200 74 1800000000
+  run bash "$RC" history-week 1800300000
+  [ "$output" = '[{"t":1800000000,"u":74},{"t":1800003600,"u":0},{"t":1800007200,"u":0}]' ]
+}

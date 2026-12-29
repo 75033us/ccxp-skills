@@ -3,7 +3,7 @@
 # rate limits (the status-line `rate_limits` object), so it writes them here after each refresh and any other script
 # can read them back. Local file only, no network, no secrets: percentages, reset times and the write time.
 #
-#   hud-rate-cache.sh write            stdin: {"five_hour":{"used_percentage":N,"resets_at":E},"seven_day":{...}}
+#   hud-rate-cache.sh write            stdin: {"read_at":E,"five_hour":{"used_percentage":N,"resets_at":E},"seven_day":{...}}
 #   hud-rate-cache.sh read [--max-age SECONDS]
 #   hud-rate-cache.sh path
 #   hud-rate-cache.sh history RESETS_AT        the usage samples of the live 5-hour window, as JSON (below)
@@ -16,6 +16,7 @@
 #   {"version":1,"written_at":<epoch s>,"five_hour":{"used_percentage":23.5,"resets_at":1738425600},"seven_day":{...}}
 # Field names and units follow the status-line docs: used_percentage 0-100, resets_at Unix epoch seconds. A window the
 # engine did not report (API-key login, older version, one window missing) is simply absent, never null.
+# `read_at` (optional) is when the sending session last saw its reading change; the file keeps it per window.
 #
 # Snapshot log (T20261214-795038): `write` also appends ONE sample of the five-hour window per 15-minute slot to
 # <cache dir>/rate-history.jsonl, one line each, {"t":<slot start epoch s>,"u":<percent used>,"r":<resets_at>}. The first
@@ -77,20 +78,30 @@ hud-rate-cache-write() {
   [ -r "$file" ] && old=$(jq -c -s 'if (.[0] | type) == "object" then .[0] else {} end' "$file" 2>/dev/null) || true
   [ -n "$old" ] || old='{}'
   body=$(jq -c --argjson now "$now" --argjson old "$old" '
-    def win($w): if ($w | type) == "object"
+    # a reading time from the future is no reading time
+    def seen($t): if ($t | type) == "number" and $t > 0 and $t <= $now + 60 then $t else null end;
+    seen(.read_at) as $at
+    | def win($w): if ($w | type) == "object"
       then ($w | if (.used_percentage | type) == "number" and .used_percentage >= 0 and .used_percentage <= 100
         then {used_percentage: .used_percentage}
              + (if (.resets_at | type) == "number" and .resets_at > 0 then {resets_at: .resets_at} else {} end)
+             + (if $at != null then {read_at: $at} else {} end)
         else empty end)
       else empty end;
     def valid($o): ($o | type) == "object" and ($o.used_percentage | type) == "number";
-    # Several sessions share the file and an idle one may hold older numbers: within one window usage only grows and a
-    # later reset time is a newer window, so keep whichever of old and new is the newer truth. An expired old window
-    # always loses; a window the new snapshot lacks is carried over from the old file (readers drop it once it expires).
+    # Several sessions share the file and an idle one may hold older numbers: a later reset time is a newer window, and
+    # within one window the reading seen later wins, so a real drop (a plan upgraded mid-window) is taken. A reading
+    # with no time loses to one that has it; with none on either side usage only grows, so the higher one stays. An
+    # expired old window always loses; a window the new snapshot lacks is carried over from the old file (readers drop
+    # it once it expires).
+    def newest($o; $n): seen($o.read_at) as $a | seen($n.read_at) as $b
+      | if $a == null and $b == null then (if $o.used_percentage > $n.used_percentage then $o else $n end)
+        elif $b == null or ($a != null and $a > $b) then $o
+        else $n end;
     def newer($o; $n):
       if (valid($o) | not) or (($o.resets_at // ($now + 1)) <= $now) then $n
       elif ($o.resets_at // 0) > ($n.resets_at // 0) then $o
-      elif ($o.resets_at // 0) == ($n.resets_at // 0) and $o.used_percentage > $n.used_percentage then $o
+      elif ($o.resets_at // 0) == ($n.resets_at // 0) then newest($o; $n)
       else $n end;
     def pick($o; $n): if $n != null then newer($o; $n) elif valid($o) then $o else null end;
     (first(win(.five_hour)) // null) as $f | (first(win(.seven_day)) // null) as $s
@@ -134,12 +145,12 @@ _hrc-log-sample() {
   [[ "$now" =~ ^[0-9]+$ ]] || return 0
   slot=$(( now / slot_sec * slot_sec ))
   # The sample is the reading the engine just sent ($input): `body` may keep an older file's window (a later reset time, e.g. after an
-  # account switch), which is not live. Only within the same window does the body's higher percent win over an idle session's.
+  # account switch), which is not live. Only within the same window does the body's percent win over this session's.
   sample=$(jq -r --arg w "$win" --argjson now "$now" --argjson b "$body" '.[$w] as $n
     | select(($n | type) == "object" and ($n.used_percentage | type) == "number" and $n.used_percentage >= 0 and $n.used_percentage <= 100
              and ($n.resets_at | type) == "number" and $n.resets_at > $now)
     | $b[$w] as $m
-    | "\(if $m != null and $m.resets_at == $n.resets_at and $m.used_percentage > $n.used_percentage then $m.used_percentage else $n.used_percentage end) \($n.resets_at)"' <<<"$input" 2>/dev/null) || return 0
+    | "\(if $m != null and $m.resets_at == $n.resets_at then $m.used_percentage else $n.used_percentage end) \($n.resets_at)"' <<<"$input" 2>/dev/null) || return 0
   [ -n "$sample" ] || return 0
   used=${sample%% *}; resets=${sample#* }
   (

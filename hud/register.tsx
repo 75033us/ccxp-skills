@@ -49,6 +49,10 @@ const mem = {
   // rewritten only once a minute (it keeps the file's written_at fresh for readers) instead of on every poll.
   lastRateBody: null as string | null,
   lastRateAt: 0,
+  // Each window's last seen value (null: not looked yet) and when (s) a window was last seen to change. Only a changed
+  // reading is known to be fresh: an idle session, or a module just loaded, holds numbers of unknown age.
+  seenWindows: null as Record<string, string> | null,
+  rateReadAt: null as number | null,
 }
 
 /** How often an unchanged rate-limit reading is rewritten to the cache file. */
@@ -243,8 +247,14 @@ async function writeRateCache($: any, usage: Partial<Snapshot>, now: number) {
   try {
     const win = (used: number | null | undefined, resetsAt: number | null | undefined) =>
       typeof used === 'number' ? { used_percentage: used, ...(typeof resetsAt === 'number' ? { resets_at: resetsAt } : {}) } : undefined
-    const body = JSON.stringify({ five_hour: win(usage.rateUsed, usage.rateResetsAt), seven_day: win(usage.rate7Used, usage.rate7ResetsAt) })
-    if (body === '{}') return
+    if (usage.rateUsed === undefined) return // the usage could not be read: not a look
+    const windows = { five_hour: win(usage.rateUsed, usage.rateResetsAt), seven_day: win(usage.rate7Used, usage.rate7ResetsAt) }
+    // A window that goes away is no news (its reset passed while the session sat idle), so its last value is kept.
+    const seen = Object.fromEntries(Object.entries(windows).filter(([, w]) => w).map(([k, w]) => [k, JSON.stringify(w)]))
+    if (mem.seenWindows !== null && Object.entries(seen).some(([k, v]) => mem.seenWindows![k] !== v)) mem.rateReadAt = Math.floor(now / 1000)
+    mem.seenWindows = { ...mem.seenWindows, ...seen }
+    if (Object.keys(seen).length === 0) return
+    const body = JSON.stringify({ read_at: mem.rateReadAt ?? undefined, ...windows })
     if (body === mem.lastRateBody && now - mem.lastRateAt < RATE_CACHE_REFRESH_MS) return
     mem.lastRateBody = body
     mem.lastRateAt = now

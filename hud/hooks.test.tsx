@@ -1100,3 +1100,41 @@ test('no ci configured: the band is one row and nothing is highlighted', async (
   expect((await band.findAll({ type: 'Box' })).filter((b: any) => b.props?.flexDirection === 'row').length).toBe(1)
   await band.unmount()
 })
+
+test('rate cache: a reading carries read_at only once this session saw it change', async ($: any, on: any) => {
+  const w = fresh()
+  w.helper = { exitCode: 0, stdout: HELPER_AP }
+  world($, on, w)
+  on('turn.complete', () => ({ text: '' }))
+  const reset7 = Math.floor(Date.now() / 1000) + 3 * 86400
+  const usage = (percentUsed: number) => ({ startedAt: 0, context: { window: 200000, percent: 36 }, rateLimits: [{ kind: 'seven_day', percentUsed, resetsAt: reset7 }] })
+  const sent = () => w.runs.flatMap((r, i) => (r.at(-1) === 'write' ? [JSON.parse(w.stdins[i]!)] : []))
+  w.usage = usage(74)
+  w.now = 1_000_000
+  await $.session.start(START)
+  expect(sent().at(-1).read_at).toBeUndefined() // already there when first looked: could be hours old
+  w.usage = usage(0)
+  w.now = 2_000_000
+  await $.turn.complete({ answer: '' } as any)
+  expect(sent().at(-1)).toEqual({ read_at: 2000, seven_day: { used_percentage: 0, resets_at: reset7 } })
+  w.now = 9_000_000
+  await $.turn.complete({ answer: '' } as any)
+  expect(sent().at(-1).read_at).toBe(2000) // unchanged reading keeps its time
+})
+
+test('rate cache: a window the engine stops reporting does not make the rest of an idle reading fresh', async ($: any, on: any) => {
+  const w = fresh()
+  w.helper = { exitCode: 0, stdout: HELPER_AP }
+  world($, on, w)
+  on('turn.complete', () => ({ text: '' }))
+  const at = Math.floor(Date.now() / 1000)
+  const week = { kind: 'seven_day', percentUsed: 74, resetsAt: at + 3 * 86400 }
+  const usage = (rateLimits: unknown[]) => ({ startedAt: 0, context: { window: 200000, percent: 36 }, rateLimits })
+  const sent = () => w.runs.flatMap((r, i) => (r.at(-1) === 'write' ? [JSON.parse(w.stdins[i]!)] : []))
+  w.usage = usage([{ kind: 'five_hour', percentUsed: 80, resetsAt: at + 3600 }, week])
+  await $.session.start(START)
+  w.usage = usage([week])
+  w.now = 2_000_000
+  await $.turn.complete({ answer: '' } as any)
+  expect(sent().at(-1)).toEqual({ seven_day: { used_percentage: 74, resets_at: week.resetsAt } })
+})

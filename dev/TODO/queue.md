@@ -6,7 +6,6 @@ Reordered by `/stage` (append to the end if missing) and `/top` (move to the
 front). It's a plain list — hand-editing the order is a fully valid way to
 reprioritize.
 
-- [T20261230-965472](T20261230-965472-cleanup-paths-delete-work-that-was-never-pushed-or-keep-merg.md): Cleanup paths delete work that was never pushed, or keep merged branches
 - [T20261230-380895](T20261230-380895-commits-and-rebases-carry-content-the-user-did-not-mean-to-s.md): Commits and rebases carry content the user did not mean to send
 - [T20261230-383356](T20261230-383356-repo-conventions-can-remove-or-weaken-branch-protection-by-i.md): /repo conventions can remove or weaken branch protection by itself
 - [T20261230-308644](T20261230-308644-the-task-to-issue-mirror-can-close-a-person-s-issue-or-dupli.md): The task-to-issue mirror can close a person's issue or duplicate every issue

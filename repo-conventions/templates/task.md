@@ -5,6 +5,7 @@ estimation: 1
 # deadline: 2026-06-30         # hard date (release / compliance / customer) — informational, does not affect queue order
 # depends_on: [T20260101-000002, owner-decision] # task ids and external conditions the agent chases; keep your real status
 # (external conditions go in depends_on too: human|vpn|owner-decision|person:<alias>|ext:<text>; `needs:` is retired, d101)
+#   A wait on the owner also needs the "Your next step" and "Reply" lines under the title (lifecycle.md, "Waiting on the owner")
 #   `pr:<n>` (met when that PR is merged or closed) and `run:<id>` (met when that run is completed) are read by drive/scripts/task-ready.sh; the other forms wait until you drop them
 # source: Retro 2026-06-09     # one-line origin (retro / RCA run / ticket / conversation)
 # related: T20260101-000003    # see-also, non-blocking
@@ -15,7 +16,7 @@ estimation: 1
 #   file work about it directly there, see its lifecycle.md § "Tasks about
 #   ccxp-skills itself")
 # target-path: /abs/path/to/<repo>     # only when reusing an existing checkout with WIP
-# source-url: <canonical URL> # generic intake task (written by /task track; dedup key)
+# source-url: <canonical URL> # generic intake task (written by /task new <link>; dedup key)
 # support-issue: <canonical issue URL> # legacy alias for source-url, pre-dates the /support -> /to-task rename
 # when: 2026-11-14T14:00       # time to act: YYYY-MM-DD or YYYY-MM-DDTHH:MM (optional Z/offset) — never reorders the queue
 # when-end: 2026-11-14T15:00   # optional end of a window (not before `when`)
@@ -32,10 +33,10 @@ estimation: 1
 #   claimed_by (/drive): the claimant (machine + clone); empty when nobody holds the task
 #   claimed_role: ccxp | interactive, the kind of session that holds the claim
 #   claimed_session: last 8 hex characters of the holder's session id (skipped when this repo's lint rejects it)
-#   claimed_takeover_from: the previous claimed_by, only after a forced takeover
+#   claimed_takeover_from: the previous claimed_by, only after a takeover (a reclaimable claim, or --force)
 #
 # There is no `priority:` field. Priority is your position in dev/TODO/queue.md
-# (see /task) — `/task stage` appends this task to the end once filed; `/task top` moves
+# (see /task) — `/task queue` appends this task to the end once filed; `/task queue T{ID} top` moves
 # it to the front if it needs to jump the line.
 ---
 
@@ -65,9 +66,9 @@ SCAFFOLD NOTES (delete this block once the task is filed):
 - Do NOT add a `scheduled:` line by hand — only the IPM commit writes it, for
   whichever tasks land in that week's iteration; it is update-forward-only
   and never removed.
-- Run `/task stage T{ID}` to add this task to `dev/TODO/queue.md` (or just run
+- Run `/task queue T{ID}` to add this task to `dev/TODO/queue.md` (or just run
   `/task sweep`, which picks up any untracked task automatically). New tasks
-  always enter at the end of the queue; use `/task top T{ID}` if it needs to jump
+  always enter at the end of the queue; use `/task queue T{ID} top` if it needs to jump
   the line.
 - To mark a dependency, add the dependency's ID to this task's `depends_on:` only (no
   `blocks:` anywhere; it is retired); keep the real `status:`

@@ -49,11 +49,11 @@ Optional metadata fields:
 - `deadline: YYYY-MM-DD` — release or hard deadline
 - `when:` / `when-end:` / `place:` / `person:` / `type:` — optional task dimensions (time, place, person, type; T20261114-352324). `when` is `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`; `place` and `person` are slug lists (aliases, never emails or names); `type: event` requires `when` and is never auto-picked. Time fields never reorder the queue; position in `queue.md` stays the priority. Waiting on someone: a `person:<alias>` / `ext:<text>` entry of `depends_on:`. Full semantics in `task/backlog.md`.
 - `scheduled: YYYY-MM-DD` — a Monday; set by `/ipm` step 5 at IPM commit, for whichever tasks land in that iteration. Update-forward-only — never removed (see the Iteration assignment section below)
-- `source-url: <canonical URL>` — generic intake correlation key, written by `/task track` for any tracked URL (`support-issue: <canonical issue URL>` is a recognized legacy alias — pre-dates the `/support` -> `/to-task` rename, still checked by dedup/read paths). `support-report: on|off` — customer-support outward status reports; opt-in, absent means off. See `_support/README.md` and `/customer-support`.
+- `source-url: <canonical URL>` — generic intake correlation key, written by `/task new <link>` for any tracked URL (`support-issue: <canonical issue URL>` is a recognized legacy alias — pre-dates the `/support` -> `/to-task` rename, still checked by dedup/read paths). `support-report: on|off` — customer-support outward status reports; opt-in, absent means off. See `_support/README.md` and `/customer-support`.
 - `target-repo: <owner/name>` + `target-path: <abs-path>` — cross-repo dispatch (task lives in hub repo, implementation lands elsewhere; see `/drive` Phase 1.5). **Exact key spelling matters**: `lint_tasks.py`'s allowlist requires lowercase-hyphenated `target-repo`/`target-path` — not `Target repo`/`Target path`, even though some skill prose (e.g. `/drive`'s own illustrative bullet) formats the concept in that human-readable capitalized form. Verify against existing closed examples (`grep -rl "target-repo:" dev/JOURNAL/`) rather than a skill's prose example.
 
 There is no `priority:` field. Priority is a task's position in `dev/TODO/queue.md`
-(see `/task`) — `/task stage` appends a task to the end of the queue; `/task top` moves
+(see `/task`) — `/task queue` appends a task to the end of the queue; `/task queue T{id} top` moves
 one to the front. `/task next` reads the queue top-to-bottom; it no longer
 computes a score.
 
@@ -90,7 +90,7 @@ Open → Design → In Progress → Review → Done
 
 The active states `Design`, `In Progress`, `Review` (and a plain `Blocked — <prose>`, which gates nothing) live in the task file's frontmatter `status:` field. The file is the single source of truth — no external mirror. (Previously: claims were mirrored to `your-org/projects/1` via `_claims/`; removed in T20260513-422869 alongside the one-session-per-clone convention.)
 
-**Session visibility** (separate from lifecycle status): `/drive` and `/pr address` write a thin "which session is on this task right now" annotation to the Project item — see `_session/README.md`. Soft visualization, not coordination: failures don't block, and this layer alone never refuses work. The actual race protection is the on-main `task_claim.sh` lock (`claimed_by:` frontmatter, arbitrated atomically by the merge to `main`) — peer mode by default (`_session/README.md`'s "Task-claim lock" section), not the older one-session-per-clone-only model. Any path that flips a task's status out of `Open` should take this claim first (T20260610-248248) — `/drive` Phase 1 and `/ipm` step 3 both do. To read an opaque `claimed_by` / `owned:` id as clone path, repo and branch on the box that created it, run `task_claim.sh whois <id>` (machine-local cache; other hosts report `unknown (other host)`; T20261012-342180). A claim held by another claimant can be taken over only manually, with `task_claim.sh acquire <id> --force` (owner words required, never passed by any skill; records `claimed_takeover_from:`; T20261109-745828).
+**Session visibility** (separate from lifecycle status): `/drive` and `/pr address` write a thin "which session is on this task right now" annotation to the Project item — see `_session/README.md`. Soft visualization, not coordination: failures don't block, and this layer alone never refuses work. The actual race protection is the on-main `task_claim.sh` lock (`claimed_by:` frontmatter, arbitrated atomically by the merge to `main`) — peer mode by default (`_session/README.md`'s "Task-claim lock" section), not the older one-session-per-clone-only model. Any path that flips a task's status out of `Open` should take this claim first (T20260610-248248) — `/drive` Phase 1 and `/ipm` step 3 both do. To read an opaque `claimed_by` / `owned:` id as clone path, repo and branch on the box that created it, run `task_claim.sh whois <id>` (machine-local cache; other hosts report `unknown (other host)`; T20261012-342180). A plain `task_claim.sh acquire <id>` takes over another claimant's claim once `task_claim.sh reclaimable` calls it stale (a removed clone or a dead same-host agent at once unless the task is in Review or a PR is active, an ended session after an hour, otherwise 12 hours without activity; never a person's name), so a claim is not held by silence (T20261230-324379). A live claim is taken only manually, with `task_claim.sh acquire <id> --force` (owner words required, never passed by any skill; T20261109-745828). Both record `claimed_takeover_from:`.
 
 **PR ref in title**: when a PR opens for a tracked task, `/pr land` and `/pr address` append `(<repo>#<num>)` to the task's issue title (e.g. `T20260510-285938: … (ccxp-skills#37)`), so the board shows the task→PR mapping at a glance. Idempotent and best-effort; the `T{id}:` prefix is preserved. See `_session/set-pr-ref.sh`.
 
@@ -104,27 +104,42 @@ Blocking relationships are recorded on one side only:
 - **Working a dependant**: `/drive` Phase 6 adds the blocker to the goal's `depends_on` and keeps its real status; auto-pick and `/autopilot` work the first free open leaf of the chain (`todo-deps.sh leaf`), and an external `depends_on` entry is what auto-pick skips; an explicit `/drive` chases it.
 - **Dependency**: nothing is written on it; `/task next` derives what it unblocks from the dependants' `depends_on`.
 
-**`/task top` follows the dependency chain.** `/task top T{id}` on a task with open dependencies expands to `[dependency-chain..., T{id}]` before reordering, walking `depends_on` (never `related:` — that's soft context, not a hard dependency) recursively, capped at 10 hops with a hard-stop on a cycle. This puts the task that's actually actionable next at the very front of `dev/TODO/queue.md`, instead of surfacing a task whose own prerequisite is still buried mid-queue. A dependency not found in `dev/TODO/` (already closed, or lives in another repo) is skipped.
+**`/task queue ... top` follows the dependency chain.** `/task queue T{id} top` on a task with open dependencies expands to `[dependency-chain..., T{id}]` before reordering, walking `depends_on` (never `related:` — that's soft context, not a hard dependency) recursively, capped at 10 hops with a hard-stop on a cycle. This puts the task that's actually actionable next at the very front of `dev/TODO/queue.md`, instead of surfacing a task whose own prerequisite is still buried mid-queue. A dependency not found in `dev/TODO/` (already closed, or lives in another repo) is skipped.
 
 **Cascade on completion.** When you complete a task (move it to `dev/JOURNAL/`), `/task sweep` drops it from the `depends_on` of every task that named it. The `lint-tasks` action warns on a `depends_on` id already in `dev/JOURNAL/` (Done) and fails on one that points at no task file at all. The check is board-wide.
+
+## Waiting on the owner: write the question down
+
+An external `depends_on:` entry (`owner-decision`, `human`, `person:<alias>`, `ext:<text>`) says that a task waits, not for what. Whoever sets one that the owner has to answer or act on writes two lines right under the title:
+
+```markdown
+# T<id>: <title>
+
+**Your next step:** <one plain question, understandable without opening the file>
+
+Reply: <the shortest answers that settle it>
+```
+
+- `/task hands` shows the first as the task's question and the second as the short answer. Without them it can only read a "Decision needed" or "Open questions" heading, or says that nobody wrote down what is asked.
+- When the answer is in, change or remove the two lines in the edit that removes the entry.
 
 ## Iteration assignment
 
 The `scheduled: <YYYY-MM-DD>` frontmatter field — always a Monday — is the **only** iteration input: there is no `Iteration:`-by-title field and the iteration/IPM flow has no GitHub Project board dependency (the optional `_session/` Project mirror remains, best-effort and never read back; T20261005-554581, T20261005-639913). The task file is the sole source of truth for which iteration a task belongs to.
 
-`scheduled` is set two ways: **softly** by `/task stage` (set to *next* Monday when a task is staged — a soft commitment that it's slated for next iteration), and **firmly** by `/ipm` step 5 at IPM commit (set to *this* Monday for every task in that IPM's committed list).
+`scheduled` is set two ways: **softly** by `/task queue` (set to *next* Monday when a task is staged — a soft commitment that it's slated for next iteration), and **firmly** by `/ipm` step 5 at IPM commit (set to *this* Monday for every task in that IPM's committed list).
 
 `scheduled` is **update-forward-only — never removed**. Its current value is always the last-scheduling record (no git archaeology needed). So "has `scheduled`" does **not** mean "is committed"; the test is a window: **a task is committed to an active iteration iff `scheduled` ≥ the current week's Monday.** A *past* `scheduled` is a historical record — the task is back to fresh-candidate status, re-ranked by `/task next` like any backlog item.
 
-A task **deferred ("cut")** at an IPM has its `scheduled` *advanced* to next Monday (`/ipm` step 5) and is pre-appended to next week's `## Candidates` stub, so it rolls into the next iteration. The next IPM re-surfaces it (`/ipm` step 1.5, deduped) and either commits it (stamping that IPM's Monday) or re-cuts it (advancing again). A cut never silently drops; a chronically deferred task shows up as a repeat "Dropped" row in `/retro`'s Monday-vs-Friday diff, and `/task top` is the manual lever to move it to the front of `dev/TODO/queue.md`.
+A task **deferred ("cut")** at an IPM has its `scheduled` *advanced* to next Monday (`/ipm` step 5) and is pre-appended to next week's `## Candidates` stub, so it rolls into the next iteration. The next IPM re-surfaces it (`/ipm` step 1.5, deduped) and either commits it (stamping that IPM's Monday) or re-cuts it (advancing again). A cut never silently drops; a chronically deferred task shows up as a repeat "Dropped" row in `/retro`'s Monday-vs-Friday diff, and `/task queue T{id} top` is the manual lever to move it to the front of `dev/TODO/queue.md`.
 
 **`scheduled:` — not local IPM prose — is what actually answers "what's in / left from iteration N."** A hand-maintained `dev/JOURNAL/*-ipm-weekly.md` table can drift from it: a straight numbering off-by-one (a table can call a week "Iteration 11" while the same week's start date actually maps to "Iteration 10"), or a table claiming a task was carried into the next iteration when its `scheduled:` was never actually bumped, leaving it pinned to the old iteration regardless of what the prose says. The iteration/IPM flow has no GitHub Project board dependency (T20261005-554581, T20261005-639913; the optional best-effort `_session/` Project mirror remains and is never read back): `scheduled:` plus the local `dev/TODO/` and `dev/JOURNAL/*.md` files are the entire mechanism for answering "what's in iteration N," not one option among several.
 
 **Note (2026-10-08):** the paragraph above is reconciled with the `dev/TODO/queue.md` model — `/ipm` no longer partitions picks into Tiers; it walks the queue's single existing order, auto-carrying in-flight work and committing whatever candidates the developer picks off the rest, by judgment, not a computed split (`ipm/SKILL.md` steps 1-5; see T20260924-252293 for the prior Tier-based design and T20261010-665166 for the later hour-budget removal).
 
-**The IPM ceremony itself is opt-in, not a required part of the task lifecycle** (T20260924-252293): `/ccxp`'s cron no longer invokes `/ipm` automatically, and continuous `/task next` + `/drive` pulling off `queue.md` is the documented day-to-day planning loop. `/ipm` remains available as a deliberate, ad-hoc tool for a repo that wants an explicit weekly commit snapshot. `scheduled:` itself is written independently of whether a repo ever runs `/ipm` — by `/task stage`'s soft next-Monday set above, and by `/drive`'s dependency/follow-up staging via `_ipm/stamp-scheduled.sh` (committed IPM → Project API → next-Monday fallback — that middle tier is best-effort-empty with no board configured, see its own header) — so a consumer repo that never runs the ceremony still gets correct `scheduled:` values.
+**The IPM ceremony itself is opt-in, not a required part of the task lifecycle** (T20260924-252293): `/ccxp`'s cron no longer invokes `/ipm` automatically, and continuous `/task next` + `/drive` pulling off `queue.md` is the documented day-to-day planning loop. `/ipm` remains available as a deliberate, ad-hoc tool for a repo that wants an explicit weekly commit snapshot. `scheduled:` itself is written independently of whether a repo ever runs `/ipm` — by `/task queue`'s soft next-Monday set above, and by `/drive`'s dependency/follow-up staging via `_ipm/stamp-scheduled.sh` (committed IPM → Project API → next-Monday fallback — that middle tier is best-effort-empty with no board configured, see its own header) — so a consumer repo that never runs the ceremony still gets correct `scheduled:` values.
 
-**Invariant**: a task whose `status` is beyond `Open` MUST carry a non-empty `scheduled:` reflecting when the work actually happened. Three sanctioned writes close the gap between scheduling-intent (`/task stage`, `/ccxp`) and reality:
+**Invariant**: a task whose `status` is beyond `Open` MUST carry a non-empty `scheduled:` reflecting when the work actually happened. Three sanctioned writes close the gap between scheduling-intent (`/task queue`, `/ccxp`) and reality:
 
 1. **Early-pickup re-stamp (case a):** `scheduled:` is set but to a *future* Monday and work starts before it → re-stamp to the *current* Monday. The previous value is superseded; the task is being worked earlier than planned.
 2. **Empty-on-advance stamp (case b):** `scheduled:` is empty and status leaves `Open` → stamp the *current* Monday. Covers tasks filed directly in-progress or promoted without an IPM commit.
@@ -153,6 +168,7 @@ A one-time, lossy migration script (`repo-conventions/scripts/migrate-estimation
 3. Set estimation per the table above
 4. Include: what's wrong, where it is, and what "done" looks like
 5. If it waits on another task: add `depends_on: [T{id}]` and keep the real status
+6. Add its row to `dev/TODO/queue.md` in the same commit (`/task queue T{id}`)
 
 ## Working a Task
 
@@ -171,7 +187,7 @@ A one-time, lossy migration script (`repo-conventions/scripts/migrate-estimation
    - Files changed: table of affected files
    - Next steps: any follow-up work (may spawn new TODOs)
 2. **Stamp `scheduled:` if empty** — before the `git mv`, if the task file's `scheduled:` is empty, set it to the Monday of the `yyyy-mm-dd` date you are about to use as the JOURNAL filename prefix. Idempotent: if `scheduled:` is already set, leave it unchanged (never overwrite an existing value). This satisfies the "Done = completion-date Monday" reality-stamp (see § "Iteration assignment") so the task shows in the correct iteration after sync.
-3. **Move the file**: `git mv dev/TODO/{id}-slug.md dev/JOURNAL/yyyy-mm-dd-{id}-slug.md`
+3. **Move the file**: `git mv dev/TODO/{id}-slug.md dev/JOURNAL/yyyy-mm-dd-{id}-slug.md`, and take its row out of `dev/TODO/queue.md` in the same commit (`drive/scripts/close-move.sh {id}` does both; parking does too: `/task sweep`'s `park`). CI (`_queue/queue-check.sh`) fails a PR that leaves a row behind or files a task without one.
 4. **Include in the implementing PR**: the journal move goes in the same PR that completes the task — not as a separate commit after merge. This keeps the task lifecycle atomic.
 5. **Concrete pre-merge check**: before merging any PR that completes a task, verify the diff actually moves `dev/TODO/{id}.md` → `dev/JOURNAL/yyyy-mm-dd-{id}.md` with `status: Done` and test-plan boxes ticked. The most common miss is creating/updating the task file mid-work and simply forgetting the move at completion — a merged implementing PR whose task file is still sitting in `dev/TODO/` is that miss.
 6. **Link tasks by `T{id}`, not by relative path** into `dev/TODO/`, `dev/PARKING/` or `dev/JOURNAL/` — the move at close breaks path links. `repo-conventions/scripts/lint_links.py` (see `/repo conventions`) fails on broken `dev/` links and `--fix`es them by `T{id}`.

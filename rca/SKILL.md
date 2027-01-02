@@ -1,7 +1,7 @@
 ---
 name: rca
 description: Use when you have a failed GitHub Actions run URL or run ID to diagnose, classify, and track root cause directly (not from a Slack notification — that's /ci alert)
-argument-hint: "<run-url or run-id> [workflow-name] [--repo owner/repo] [--no-post]"
+argument-hint: "<run-url or run-id> [workflow-name] [--repo owner/repo] [--post] [--no-post] [--no-rerun]"
 ---
 
 Perform root cause analysis on a failed GitHub Actions pipeline run.
@@ -16,7 +16,9 @@ Perform root cause analysis on a failed GitHub Actions pipeline run.
 - `/rca 12345`
 - `/rca` — auto-pick the most recent failed run on main
 - `--repo owner/repo` (any position) — the repo that owns the run; default: the working repo (`gh repo view`). A run URL carries its repo; an explicit `--repo` wins. Every `gh` call below then uses `--repo <owner/repo>` and `ci-triage.sh <run-id> --repo <owner/repo>` reads that repo's run; tasks still land in the working repo's `dev/TODO/`. `/ci alert` passes the repo derived from the alert's run URL.
-- `--no-post` (any position) — skip step 5.5's Slack post. A caller that owns the Slack reply (`/ci alert` posts into the alert's thread) passes it so the report is not also posted to the channel root.
+- `--post` (any position) — post the report to Slack (step 5.5).
+- `--no-post` (any position) — never post. A caller that owns the Slack reply (`/ci alert` posts into the alert's thread) passes it so the report is not also posted to the channel root.
+- `--no-rerun` — re-run nothing (step 6).
 
 ## Workflow
 
@@ -53,9 +55,9 @@ bash <skills-root>/_gh/ci-triage.sh <run-id> [--repo <owner/repo>]
 | Category | Examples | Action |
 |----------|----------|--------|
 | **Our code** | Script bug, missing patch, wrong SHA | Create task, fix ASAP |
-| **Infrastructure** | Runner OOM, disk full, network timeout | Note it, may retry |
+| **Infrastructure** | Runner OOM, disk full, network timeout | Note it (step 6) |
 | **Upstream** | New upstream code breaks build | Create task, investigate |
-| **Transient** | Git fetch timeout, rate limit, flaky test | Retry, monitor frequency |
+| **Transient** | Git fetch timeout, rate limit, flaky test | Monitor; no re-run |
 | **Configuration** | Missing secret, wrong env var | Fix configuration |
 
 **Evidence required — no guessing.** Every classification must be backed by one of:
@@ -67,7 +69,7 @@ If neither is available — you have a hypothesis ("probably a network glitch") 
 
 ### 3.5 Check for an existing open task
 
-Only when step 3 matched a KB entry, Confirmed (else step 6). Determination only — `/task top` runs in step 6:
+Only when step 3 matched a KB entry, Confirmed (else step 6). Determination only — step 6 promotes:
 
 - No `task:` on the entry → step 6 as normal.
 - Resolves in `dev/TODO/` → open. Note "T<id>: re-top" as the Action item.
@@ -117,9 +119,18 @@ Output a structured report:
 
 ### 5.5 Post to Slack
 
-**Skip this whole step when `--no-post` was passed** (the caller posts the report itself, in a thread). Otherwise, immediately post the report to Slack via `slack_send_message` (no Slack MCP, as in a cron tick: `bash <skills-root>/_slack/webapi.sh post <channel_id> <text>`, which needs `SLACK_BOT_TOKEN`; when that is unset or the reply has `ok:false`, print the report and go on) — don't ask "want me to post this?" first; that just adds friction and stalls the loop. The RCA is meant to feed back to the team, so posting is the default, not an opt-in. Post to `#claude-notification` (or whatever the repo's configured standup/alert channel is — see `SLACK_STANDUP_CHANNEL`) if a more specific build-alerts channel isn't reachable.
+**Post only when told to** (`--post`, the brief that started this run, or the user; then don't ask again). Otherwise end the report with `Slack: not posted`. `--no-post` wins: the caller posts in a thread.
 
-**Plain text, not a markdown table** — even though the report template in step 5 above reads naturally as a set of labeled fields, render it as bold key-value lines / bullets, not a table, when posting to Slack. Slack does not render markdown tables; a table posted there shows up as a garbled pipe-delimited mess instead of the structured report it's meant to be.
+**Check the message first** (a CI log can hold a credential or a customer's name): write it to a new temp file, run both, then read it once more.
+
+```bash
+bash <skills-root>/labrun-rca/scripts/labrun.sh check-text <file>   # exit 6: a token; take it out and re-check
+python3 <skills-root>/gcpr/scripts/sensitivity_check.py --text-only --text-file <file>   # HIT: use the alias; other non-zero: do not post
+```
+
+Post it via `slack_send_message` (no Slack MCP, as in a cron tick: `bash <skills-root>/_slack/webapi.sh post <channel_id> <text>`, which needs `SLACK_BOT_TOKEN`; when that is unset or the reply has `ok:false`, print the report and go on) to `#claude-notification`, or the repo's standup/alert channel (`SLACK_STANDUP_CHANNEL`).
+
+**Plain text, never a markdown table** (Slack shows one as pipes): bold key-value lines or bullets.
 
 ### 6. Create task if needed
 
@@ -127,14 +138,17 @@ Get the plan first (print-only; you still classify and judge Confirmed vs Unconf
 
 ```bash
 bash <skills-root>/rca/scripts/action-plan.sh --class <our-code|upstream|configuration|transient|infrastructure> \
-  --confidence <confirmed|unconfirmed> [--kb-task-open [T<id>]] [--recent <n>] [--retry-result pass|fail|pending]
+  --confidence <confirmed|unconfirmed> [--kb-task-open [T<id>]] [--recent <n>] [--retry-result pass|fail|pending] \
+  [--run-id <run-id> [--repo <owner/repo>] | --no-rerun]
 ```
 
-`--recent` (transient; optional with `--kb-task-open`) = occurrences in the last 7 days; `--retry-result` is infrastructure only. One action per line, in order: `RETRY`, `TOP`, `TASK kind=fix|instrument`, `PROMOTE`, `NOTE`; the `IF_RETRY_FAILS` prefix = only after the retry failed. Exit 2 = bad inputs: fix them, never guess a plan.
+`--recent` (transient; optional with `--kb-task-open`) = occurrences in the last 7 days. `--retry-result` is infrastructure only; there pass `--run-id`, or `--no-rerun` if given it.
 
-If 3.5 flagged an open task: invoke `/task top <id>` here instead of any task-creation gate below (Infrastructure's retry still always runs; Transient's 3+ check no longer applies).
+One action per line, in order: `RETRY` or `ASK_OWNER reason=…`, `TOP`, `TASK kind=fix|instrument`, `PROMOTE`, `NOTE`; the `IF_RETRY_FAILS` prefix = only after the retry failed. Exit 2 = bad inputs: fix them, never guess a plan.
 
-**If classification is Unconfirmed** (step 3): always create a task, regardless of category — this is additive to that category's own action below, not a replacement for it (e.g. an Unconfirmed Infrastructure failure still gets retried first per that path; the instrumentation task is filed either way, retry outcome aside). The task's action item is adding the instrumentation/logging needed to make the next occurrence provable — not "fix the bug," since the bug isn't diagnosed yet. Apply the same `/task top` promote + `scheduled:` stamp as below.
+If 3.5 flagged an open task: invoke `/task queue <id> top` here instead of any task-creation gate below (Infrastructure's first line still applies; Transient's 3+ check no longer applies).
+
+**If classification is Unconfirmed** (step 3): always create a task, regardless of category, in addition to that category's own action below (Infrastructure still follows its first line). The task's action item is adding the instrumentation/logging needed to make the next occurrence provable — not "fix the bug," since the bug isn't diagnosed yet. Apply the same promote + `scheduled:` stamp as below.
 
 If classification is **Our code**, **Upstream**, or **Configuration**:
 
@@ -145,7 +159,7 @@ If classification is **Our code**, **Upstream**, or **Configuration**:
    ```
 
 2. Create `dev/TODO/<id>-<slug>.md` with the RCA findings
-3. **Promote the new task to the front of the queue** (red-pipeline rule): `/task top <id>` (or `/task stage` when it must sit behind a blocker). Mid-week additions no longer edit the IPM file; `dev/TODO/queue.md` is the single priority order.
+3. **Promote the new task to the front of the queue** (red-pipeline rule): `/task queue <id> top` (no `top` when it must sit behind a blocker). Mid-week additions no longer edit the IPM file; `dev/TODO/queue.md` is the single priority order.
 
 4. **Stamp `scheduled:` on the new task file** so its iteration mapping matches the current iteration (without this it's mapped to no board iteration). The shared helper resolves the Monday token-free (committed IPM → Project API → next Monday) and writes it update-forward-only:
 
@@ -158,13 +172,14 @@ If classification is **Our code**, **Upstream**, or **Configuration**:
 If classification is **Transient**:
 
 - Check if it's happened 3+ times in the last week
-- If yes: create task (pattern indicates a real problem) — and apply the same `/task top` promote + `scheduled:` stamp (steps 3–4 above)
+- If yes: create task (pattern indicates a real problem) — and apply the same promote + `scheduled:` stamp (steps 3–4 above)
 - If no: note it, no task needed
 
 If classification is **Infrastructure**:
 
-- Retry the run: `gh run rerun <run-id> --failed`
-- If retry also fails: create task — and apply `/task top` promote + `scheduled:` stamp (steps 3–4 above)
+- `RETRY`: only `bash <skills-root>/rca/scripts/rerun-gate.sh rerun <run-id> [--repo <owner/repo>]`, never `gh`.
+- `ASK_OWNER`, or its exit 10: run nothing; give the owner its URL and reason. A release, publish, tag, deploy or promote run (or in doubt) is never re-run.
+- Retry failed, or nothing may run: create task — and apply the promote + `scheduled:` stamp (steps 3–4 above)
 
 ### 7. Update the local knowledge base
 
@@ -172,7 +187,7 @@ If the classification is **Confirmed** (step 3 verified it with a concrete comma
 
 - No existing entry matches: append one to `dev/known-failures.md` (create it, with a short header, if it doesn't exist — repo-local, not part of this skill). Record: the grep-able signature, root cause, verify command that confirmed it, false positives ruled out, the run URL, `task:` (step 6's ID, if filed), and today as "last confirmed."
 - If an existing entry's signature matched but its stated cause turned out wrong or incomplete this time (e.g. a `403`'s cause drifting across reproductions): correct that entry in place — don't add a duplicate. Bump "last confirmed" and note the correction.
-- Entry existed, cause still holds: bump "last confirmed"; sync `task:` too — write it if step 6 just filed the entry's first task (e.g. Transient at 3 occurrences), update it if the old task closed and a replacement was filed, else leave it (step 6 ran `/task top`).
+- Entry existed, cause still holds: bump "last confirmed"; sync `task:` too — write it if step 6 just filed the entry's first task (e.g. Transient at 3 occurrences), update it if the old task closed and a replacement was filed, else leave it (step 6 promoted it).
 
 Skip this step entirely if the classification is Unconfirmed — there's nothing confirmed yet to record.
 

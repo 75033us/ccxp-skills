@@ -29,11 +29,14 @@ debt), and a baseline entry that no longer fails also fails (shrink it).
 """
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
 import yaml
+
+import skill_records
 
 NEW_SKILL_FLOOR = 70
 # Context-window budget for the SKILL.md body (bytes; ~4 bytes/token).
@@ -220,7 +223,7 @@ def read_jsonl(path):
 
 def maturity(skill_dir, repo, score):
     name = Path(skill_dir).name
-    q = Path(repo) / "dev" / "quality"
+    q = skill_records.records_dir(repo)
     if score < 60:
         return LEVELS[0]
     if len(eval_cases(skill_dir)) < 3:
@@ -479,7 +482,7 @@ def run_coverage(a):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("skills", nargs="*")
-    ap.add_argument("--repo", default=Path(__file__).resolve().parents[2])
+    ap.add_argument("--repo", default=Path(os.path.abspath(__file__)).parents[2])
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--check", metavar="BASELINE")
     ap.add_argument("--write-baseline", metavar="BASELINE")

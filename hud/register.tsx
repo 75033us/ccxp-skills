@@ -18,8 +18,8 @@ import { atom, read, update } from 'claude-code'
 import type { Register } from 'claude-code'
 
 import type { CiConfig, HudConfig, Snapshot } from '../types'
-import { DEFAULTS, configPaths, heartbeatPath, mergeConfig, parseConfigText, withEnabled } from './config'
-import { EMPTY, compactLine, countJobs, parseHelper, resetEpochSec } from './model'
+import { DEFAULTS, configPaths, heartbeatPath, isRewritable, mergeConfig, parseConfigText, withEnabled } from './config'
+import { EMPTY, compactLine, countJobs, parseHelper, resetEpochSec, stampUsage, type UsageSeen } from './model'
 import { bandTree, noColorValue, userMessageTree } from './render'
 import { configureHud } from './configure'
 import { helpText } from './help'
@@ -49,10 +49,8 @@ const mem = {
   // rewritten only once a minute (it keeps the file's written_at fresh for readers) instead of on every poll.
   lastRateBody: null as string | null,
   lastRateAt: 0,
-  // Each window's last seen value (null: not looked yet) and when (s) a window was last seen to change. Only a changed
-  // reading is known to be fresh: an idle session, or a module just loaded, holds numbers of unknown age.
-  seenWindows: null as Record<string, string> | null,
-  rateReadAt: null as number | null,
+  // What this session last saw of its own usage, to tell a new reading from a repeat (stampUsage).
+  usageSeen: null as UsageSeen | null,
 }
 
 /** How often an unchanged rate-limit reading is rewritten to the cache file. */
@@ -107,6 +105,16 @@ async function readText($: any, path: string | undefined): Promise<string | unde
   try {
     return await $.fs.read(path)
   } catch {
+    return undefined
+  }
+}
+
+/** The text of a file about to be written over: undefined when it is absent; throws when it is there and unreadable. */
+async function readForWrite($: any, path: string): Promise<string | undefined> {
+  try {
+    return await $.fs.read(path)
+  } catch (e) {
+    if (await $.fs.exists(path)) throw e
     return undefined
   }
 }
@@ -166,6 +174,9 @@ async function refresh($: any, cfg: HudConfig) {
   // The repo cell follows the session cwd, so /cd and a shell cd both move it; root() only feeds "(root: X)".
   const where = await readWhere($)
   mem.lastWhere = `${where.cwd}\n${where.root ?? ''}`
+  // Before the helper, so its mode and accepted reading already count this session's.
+  const usage = await readUsage($, mem.lastHelperAt)
+  await writeRateCache($, usage, mem.lastHelperAt)
   try {
     const cwd: string = where.cwd
     const sessionId: string = await $.session.id()
@@ -186,8 +197,6 @@ async function refresh($: any, cfg: HudConfig) {
   } catch {
     agents = []
   }
-  const usage = await readUsage($)
-  await writeRateCache($, usage, mem.lastHelperAt)
   // Read whether or not the `rate` cell is on: /hud details always draws the usage rows from it.
   const rateHistory = await readRateHistory($, 'history', usage.rateResetsAt)
   const rate7History = await readRateHistory($, 'history-week', usage.rate7ResetsAt)
@@ -211,13 +220,21 @@ async function refresh($: any, cfg: HudConfig) {
   }))
 }
 
-async function readUsage($: any): Promise<Partial<Snapshot>> {
+async function readUsage($: any, now: number): Promise<Partial<Snapshot>> {
   try {
     const u = await $.session.usage()
-    return usagePart(u)
+    return stampedPart(u, now)
   } catch {
     return {}
   }
+}
+
+/** `usagePart` plus when each rate-limit reading was last brought or confirmed by a response (`now` in ms). */
+function stampedPart(u: any, now: number): Partial<Snapshot> {
+  const out = usagePart(u)
+  if (!Array.isArray(u?.rateLimits)) return out
+  mem.usageSeen = stampUsage(mem.usageSeen, out, typeof u.cost?.usd === 'number' ? u.cost.usd : null, now / 1000)
+  return { ...out, rateAsOf: mem.usageSeen.five?.asOf, rate7AsOf: mem.usageSeen.seven?.asOf }
 }
 
 function usagePart(u: any): Partial<Snapshot> {
@@ -245,16 +262,10 @@ function usagePart(u: any): Partial<Snapshot> {
  */
 async function writeRateCache($: any, usage: Partial<Snapshot>, now: number) {
   try {
-    const win = (used: number | null | undefined, resetsAt: number | null | undefined) =>
-      typeof used === 'number' ? { used_percentage: used, ...(typeof resetsAt === 'number' ? { resets_at: resetsAt } : {}) } : undefined
-    if (usage.rateUsed === undefined) return // the usage could not be read: not a look
-    const windows = { five_hour: win(usage.rateUsed, usage.rateResetsAt), seven_day: win(usage.rate7Used, usage.rate7ResetsAt) }
-    // A window that goes away is no news (its reset passed while the session sat idle), so its last value is kept.
-    const seen = Object.fromEntries(Object.entries(windows).filter(([, w]) => w).map(([k, w]) => [k, JSON.stringify(w)]))
-    if (mem.seenWindows !== null && Object.entries(seen).some(([k, v]) => mem.seenWindows![k] !== v)) mem.rateReadAt = Math.floor(now / 1000)
-    mem.seenWindows = { ...mem.seenWindows, ...seen }
-    if (Object.keys(seen).length === 0) return
-    const body = JSON.stringify({ read_at: mem.rateReadAt ?? undefined, ...windows })
+    const win = (used: number | null | undefined, resetsAt: number | null | undefined, asOf: number | undefined) =>
+      typeof used === 'number' ? { used_percentage: used, ...(typeof resetsAt === 'number' ? { resets_at: resetsAt } : {}), ...(typeof asOf === 'number' ? { as_of: asOf } : {}) } : undefined
+    const body = JSON.stringify({ five_hour: win(usage.rateUsed, usage.rateResetsAt, usage.rateAsOf), seven_day: win(usage.rate7Used, usage.rate7ResetsAt, usage.rate7AsOf) })
+    if (body === '{}') return
     if (body === mem.lastRateBody && now - mem.lastRateAt < RATE_CACHE_REFRESH_MS) return
     mem.lastRateBody = body
     mem.lastRateAt = now
@@ -349,8 +360,10 @@ export const register: Register = on => {
 
   on('session.measure', async ($, e, next) => {
     try {
+      // Looked at even while the HUD is off: a reading's time is when it arrived, not when it was next drawn.
+      const part = stampedPart(e, await $.clock.now())
       const cfg = await read($, configAtom)
-      if (cfg.enabled) await update($, snapshotAtom, (prev: Snapshot) => ({ ...prev, ...usagePart(e) }))
+      if (cfg.enabled) await update($, snapshotAtom, (prev: Snapshot) => ({ ...prev, ...part }))
     } catch {
       /* ignore */
     }
@@ -400,7 +413,9 @@ export const register: Register = on => {
       if (arg === 'on' || arg === 'off') {
         if (!file) return { text: 'ccxp-hud: cannot find the config dir. Edit ccxp-hud.json by hand: {"enabled": ' + (arg === 'on') + '}' }
         try {
-          await $.fs.write(file, withEnabled(await readText($, file), arg === 'on'))
+          const text = await readForWrite($, file)
+          if (!isRewritable(text)) return { text: `ccxp-hud: ${file} is not a valid JSON object, so it was left alone. Fix or remove it, then run /hud ${arg} again.` }
+          await $.fs.write(file, withEnabled(text, arg === 'on'))
         } catch {
           return { text: `ccxp-hud: could not write ${file}. Set "enabled": ${arg === 'on'} in it by hand.` }
         }
@@ -508,7 +523,7 @@ export const register: Register = on => {
         const text = await configureHud({
           ask: (question, options) => $.ui.ask(question, options),
           paths: configPaths(env, root),
-          read: path => readText($, path),
+          read: path => readForWrite($, path),
           write: (path, body) => $.fs.write(path, body),
         }, { ci: dialogCi })
         await loadConfig($)

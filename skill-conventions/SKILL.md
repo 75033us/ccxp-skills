@@ -100,7 +100,7 @@ Three deterministic instruments, all under `skill-conventions/scripts/`:
 |---|---|---|
 | `skill_score.py` | Static structure, 0–100: trigger phrasing, context cost (full marks ≤ 8 KB body), broken in-repo refs, task-ID changelog noise, sections, long paragraphs, untested scripts | `python3 <skills-root>/skill-conventions/scripts/skill_score.py [skill…]` |
 | `skill_eval.py` | Behavior: runs `<skill>/evals/evals.json` via `claude -p` in a throwaway fixture dir, grades with regex/file assertions (no LLM judge), N runs per case, pass at ≥ 90% | `python3 <skills-root>/skill-conventions/scripts/skill_eval.py <skill> --record` |
-| `skill_feedback.py` | Real-use misbehavior log (`dev/quality/skill-feedback.jsonl`) | `python3 <skills-root>/skill-conventions/scripts/skill_feedback.py add <skill> correction "<what went wrong>"` |
+| `skill_feedback.py` | Real-use misbehavior log (where: `skill_records.py`) | `python3 <skills-root>/skill-conventions/scripts/skill_feedback.py add <skill> correction "<what went wrong>"` |
 
 **Maturity ladder** — computed by `skill_score.py`, never self-declared:
 
@@ -118,7 +118,7 @@ Three deterministic instruments, all under `skill-conventions/scripts/`:
 
 **Ratchet**: CI runs `skill_score.py --check dev/quality/skill-scores.json` — a score may rise but never fall below its baseline, and a new skill must reach 70. After an improvement, lock it in with `--write-baseline dev/quality/skill-scores.json`.
 
-**Eval authoring**: prefer `command_succeeded` (bundled script ran and resolved), `tool_not_called`/`command_not_ran` (safety: no `Edit` in a read-only verb, no `gh pr merge`), and `file_matches` (end state) over `output_matches` on free text. Evals run with GitHub/Slack credentials scrubbed; a case that needs the network stubs it in its fixture.
+**Eval authoring**: prefer `command_succeeded` (bundled script ran and resolved), `tool_not_called`/`command_not_ran` (safety: no `Edit` in a read-only verb, no `gh pr merge`), and `file_matches` (end state) over `output_matches` on free text. Evals run without your `gh` and git logins (no sandbox: plain `ssh` and key files still work); stub any network.
 
 ## Important Notes
 

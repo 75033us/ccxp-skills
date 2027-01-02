@@ -76,7 +76,7 @@ J
   [ "$status" -eq 0 ]
   [[ "$output" == *"immediately started investigation and create new task, top it, and drive it right away"* ]]
   [[ "$output" == *"/rca 101"* ]]
-  [[ "$output" == *"/task new"* && "$output" == *"/task top"* && "$output" == *"/drive"* ]]
+  [[ "$output" == *"/task new"* && "$output" == *"/task queue <id> top"* && "$output" == *"/drive"* ]]
   [[ "$output" == *"never publish, promote, tag or release"* ]]
   [[ "$output" == *"NEEDS INPUT"* ]]
   [[ "$output" == *"/ci alert"* ]]
@@ -146,4 +146,14 @@ J
   [[ "$output" == *"never a release or publish one"* ]]
   CCXP_CI_RUN_FIX_CAP=3 run bash "$CF" prompt 101 CI u101
   [[ "$output" == *"same cap of 3 fix PRs for run 101"* ]]
+}
+
+@test "a workflow is started again only when rerun-gate.sh says rerun=ok (T20261230-160769)" {
+  run bash "$REPO_ROOT/agent-pairing/scripts/ci-failures.sh" prompt 42 nightly
+  [ "$status" -eq 0 ]
+  local gate
+  gate="$(grep -o 'bash [^ `]*/rca/scripts/rerun-gate.sh file' <<<"$output" | head -1 | awk '{print $2}')"
+  [ -f "$gate" ] || { echo "no rerun gate in the job prompt"; return 1; }
+  [[ "$output" == *"rerun=ok"* && "$output" == *"start nothing"* ]]
+  grep -q 'rca/scripts/rerun-gate.sh file' "$REPO_ROOT/agent-pairing/ci-failure.md"
 }

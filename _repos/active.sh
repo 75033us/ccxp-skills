@@ -6,7 +6,7 @@
 #
 # `/repo switch` never changes the working directory. It writes one absolute path to a per-profile state file (the legacy
 # pointer, still shown by `/repo active`) and the session's own record (`active_repo`, `active_repo_path`); the readers
-# (HUD, /task list|next, /task stage|top|bottom, /autopilot, the ccxp-agent dispatcher) follow the RECORD through
+# (HUD, /task list|next, /task queue, /autopilot, the ccxp-agent dispatcher) follow the RECORD through
 # `active-resolve`, read the other repo at its `origin/<default>` (`active-snapshot`) and write only in a worktree of it
 # (`active-work-root`). Nothing here cd's, checks out, fetches or writes into the other repo's working tree; the writes are
 # the pointer file (mode 600, temp + mv), the session record, a snapshot cache dir under $TMPDIR and, on request, a worktree.
@@ -23,6 +23,8 @@
 
 # shellcheck source=/dev/null
 [ -r "$(dirname "${BASH_SOURCE[0]}")/../_session/profile-dir.sh" ] && . "$(dirname "${BASH_SOURCE[0]}")/../_session/profile-dir.sh"
+# shellcheck source=../_gh/remote-url.sh
+if [ -f "$(dirname "${BASH_SOURCE[0]}")/../_gh/remote-url.sh" ]; then . "$(dirname "${BASH_SOURCE[0]}")/../_gh/remote-url.sh"; fi
 
 # active-record <name> — mirror the switch into this session's registry record (`active_repo`, T20261212-121402): the HUD chip
 # reads it. Best effort and silent: no registry, no resolvable session or no jq changes nothing and never fails a switch.
@@ -124,14 +126,9 @@ function active-clear() {
 # active-origin-slug <repo> — lower-cased "<host>|<owner/name>" of the clone's origin URL (user and a trailing .git dropped);
 # empty when there is no origin or it is a local path.
 function active-origin-slug() {
-  local u host; u="$(git -C "$1" remote get-url origin 2>/dev/null || true)"; u="${u%.git}"; u="${u%/}"
-  case "$u" in
-    *://*) u="${u#*://}"; host="${u%%/*}"; u="${u#*/}" ;;
-    *:*) host="${u%%:*}"; u="${u#*:}" ;;
-    *) return 0 ;;
-  esac
-  host="${host##*@}"; host="${host%%:*}"
-  printf '%s|%s' "$host" "${u#/}" | tr '[:upper:]' '[:lower:]'
+  local u host; u="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
+  host="$(remote-host "$u")" || return 0
+  printf '%s|%s' "$host" "$(remote-path "$u")" | tr '[:upper:]' '[:lower:]'
 }
 
 # active-same-origin <slugA> <slugB> — 0 when both name one repo: same owner/name, and the same host or one side an ssh alias
@@ -185,7 +182,7 @@ function active-default-ref() {
 
 # active-snapshot <repo> — a directory holding <repo>'s dev/TODO (and dev/PARKING) as of its origin/<default> (`git archive`;
 # the working tree is never read, so another session's uncommitted edits stay invisible). Keyed by repo and commit, so it is
-# extracted once per commit and reused; the note file `.ccxp-snapshot-of` says where it came from. Prints the directory; rc 1
+# extracted once per commit and reused (dev/EPICS too, when present); the note file `.ccxp-snapshot-of` says where it came from. Prints the directory; rc 1
 # when the repo has no origin/<default> ref (callers then read the working tree and say so). Nothing is fetched or written
 # in the repo.
 function active-snapshot() {
@@ -210,6 +207,8 @@ function active-snapshot() {
   # the archive is taken at the commit the key names, never at a ref that may have moved since
   if { git -C "$repo" archive "$sha" dev/TODO dev/PARKING 2>/dev/null || git -C "$repo" archive "$sha" dev/TODO 2>/dev/null; } | tar -x -C "$tmp" 2>/dev/null \
      && [ -d "$tmp/dev/TODO" ]; then
+    # the epic files ride along when the repo has them (`/task one` reads membership); best effort, never a failure
+    git -C "$repo" archive "$sha" dev/EPICS 2>/dev/null | tar -x -C "$tmp" 2>/dev/null || true
     printf '%s (%s %s)\n' "$repo" "$ref" "${sha:0:12}" > "$tmp/.ccxp-snapshot-of"
     if [ -d "$dir" ]; then rm -rf "$tmp"; else mv "$tmp" "$dir" || { rm -rf "$tmp"; [ -d "$dir/dev/TODO" ] || return 1; }; fi
     printf '%s\n' "$dir"; return 0

@@ -10,7 +10,7 @@ or config-driven via environment variables with no baked-in default.
 ## Install
 
 This repo is a Claude Code plugin *and* its own single-plugin marketplace,
-so `/plugin` can install all 70 skills in one step:
+so `/plugin` can install all 69 skills in one step:
 
 ```
 /plugin marketplace add xinzweb/ccxp-skills
@@ -42,7 +42,9 @@ shares:
 - **`~/.claude/.env`** — shared config, loaded by skill scripts before any
   repo-local `.env`. `chmod 600` it and keep it out of every repo (it's
   machine-global). Every variable below is **optional** with a documented
-  graceful-degrade — nothing here is required just to use the suite:
+  graceful-degrade — nothing here is required just to use the suite. Write
+  plain `KEY=value` lines: the Slack senders read them as data and run nothing
+  (only `$HOME` and a leading `~/` are filled in):
   - `SLACK_WEBHOOK_URL` / `SLACK_WEBHOOK_URL_<NAME>` — incoming webhooks for
     the `slack` skill's channels; `<NAME>` maps to `--channel <name>`
     (uppercased). See `slack/verbs/send.md`. `SLACK_WEBHOOK_URL_DEV` is also what
@@ -61,6 +63,10 @@ shares:
     `not configured` rather than using a default.
     The webhook fallback (`slack-fallback.sh`) still routes through
     `SLACK_WEBHOOK_URL_DEV`, which is bound to its own channel.
+  - `SLACK_OWNER_USER_ID` — your own Slack member ID (profile `.env` or
+    exported; a repo's `.env` is not read for it). `/slack replies`, `/drive` and
+    `/ccxp` obey a Slack reply only when this user wrote it, and each reply once;
+    every other reply is shown, not obeyed. Unset: no reply is obeyed.
   - `SLACK_BOT_TOKEN` / `SLACK_AUTOMATION_ALERTS_CHANNEL_ID` — bot-token
     Slack Web API access (`_slack/webapi.sh`, no MCP), used in cron and
     headless sessions by `ccxp` (1.1, 1.2.2a, 1.4 read-back, Phase 0.5
@@ -76,7 +82,8 @@ shares:
     frontmatter stays the source of truth regardless.
   - `SESSION_TOKEN` / `PROJECT_PAT` / `GH_TOKEN` — one of these must carry a
     token with org-level `Projects: Read and write` for the Project-board
-    mirror above to work.
+    mirror above to work. A call that token is refused
+    (reading a pull request, writing an issue title) is made again with `gh`'s own account.
   - `ATTRIBUTION_CRONTAB_CCXP_PATHS` — colon-separated clone path(s) treated as
     the automation/cron (ccxp) clones (vs. interactive) for the daily
     standup's attribution table. Unset means every location classifies as
@@ -103,7 +110,7 @@ Per-repo CI secret (set in each repo's GitHub settings, not locally):
 
 ## Renamed
 
-Skills are named in two tiers: a plain verb (`/drive`, `/task`) or a domain with an action (`/pr address`). The old names keep working as deprecated aliases that print a one-line notice and forward to the new one; they are removed in the next major release (T20261220-170310; [`dev/DEPRECATIONS.md`](dev/DEPRECATIONS.md)). Recipe: [`skill-conventions/router-recipe.md`](skill-conventions/router-recipe.md).
+Skills are named in two tiers: a plain verb (`/drive`, `/task`) or a domain with an action (`/pr address`). The old names keep working as deprecated aliases that print a one-line notice and forward to the new one; they are removed in 12.0.0 (T20261220-170310; [`dev/DEPRECATIONS.md`](dev/DEPRECATIONS.md)). Recipe: [`skill-conventions/router-recipe.md`](skill-conventions/router-recipe.md).
 
 | Old | New |
 |-----|-----|
@@ -145,13 +152,13 @@ Skills are named in two tiers: a plain verb (`/drive`, `/task`) or a domain with
 | `epic` | `status`/`refresh`/`drive` a standing epic in `dev/EPICS/` — `drive` runs its member tasks one at a time via `/drive` (user-invoked; merges PRs) |
 | `migrate` | After a manual plugin update, run the one-time data migrations the release needs (`/migrate`, `status`, `--rollback <id>`); detect-based, dry run, backup, verify, rollback; units: session isolation, autopilot data by repo, optional `ccxp-gh` install; SessionStart prints `N upgrade steps due (titles): run /migrate` and never applies; `/migrate status` ends with the owner checklist for after an update |
 | `session` | Show or rename this session's anchor (`/session anchor [<name>]`): the chosen name that keys the session folder, ledger and bus address |
-| `pin` | Pin, unpin or re-rank a task in a hub repo's `dev/HUB.md` by PR (also `/task top --hub`) |
+| `pin` | Pin, unpin or re-rank a task in a hub repo's `dev/HUB.md` by PR (also `/task queue <repo>:T<id> top --hub`) |
 | `eta` | Projected finish time for the current (or an explicit) task — elapsed vs. remaining estimation |
 | `bus` | Send, read and handle notes between Claude Code sessions on different accounts (profiles) on one machine, through `_bus/bus.sh` |
-| `task` | Router for the task family: `/task new`, `migrate`, `track`, `list`, `next`, `sweep`, `hub`, `top`, `bottom`, `stage`, `claim`, `release` (the old aliases `new-task`, `migrate-task`, `to-task`, `todo`, `top`, `bottom`, `stage` and `claim` were removed in 8.0.0) |
+| `task` | Router for the task family, nine verbs: `/task new` (also from a link), `queue` (`top`, `bottom`, `before T<id>`), `claim` (`release`, `status`), `send`, `list` (`--hub`), `next`, `one`, `hands`, `sweep`. The older verb words `stage`, `top`, `bottom`, `track`, `release`, `hub` and `migrate` work as aliases until the next major release (the old skills `new-task`, `migrate-task`, `to-task`, `todo`, `top`, `bottom`, `stage` and `claim` were removed in 8.0.0) |
 | `tdd` | Test-first loop reference (seams, anti-patterns, red before green) ported from `mattpocock/skills`; the `/drive` Phase 3.0 code-class gate |
 | `diagnose` | Feedback-loop-first debugging discipline (redaction, minimise, ranked hypotheses) ported from `mattpocock/skills`; the `/drive` Phase 3.5 stuck gate |
-| `check` | `/check design\|probe\|secrets\|docs\|done`: score a design doc (`design`), probe code quality of the touched files (`probe`), check a diff for secret-handling problems (`secrets`), proof-read a markdown doc (`docs`), or verify with fresh evidence before saying done (`done`) |
+| `check` | `/check design\|probe\|secrets\|docs\|done\|skills`: score a design doc (`design`), probe code quality of the touched files (`probe`), check a diff for secret-handling problems (`secrets`), proof-read a markdown doc (`docs`), verify with fresh evidence before saying done (`done`), or review the whole plugin and file the proven findings as tasks (`skills`) |
 | `iterate` | Adversarial frontier-round interview of a task/plan before implementation; the `/ipm` step 3 pre-IPM design pass |
 | `pr` | `/pr address\|land\|cleanup`: address a PR (CI, review, test plan, tiered merge, never of a draft, a `hold`-labelled PR or one whose text says not for merge; a repo's `dev/address-pr-trusted-authors.txt` lists extra PR authors it may merge), commit and push changes and open a PR, or clean up branches after merged PRs |
 | `retro` | Weekly retrospective — metrics, analysis, action items |
@@ -194,14 +201,20 @@ Skills are named in two tiers: a plain verb (`/drive`, `/task`) or a domain with
 | `agents-sdk` | Build stateful AI agents on Workers (Agents SDK) |
 | `durable-objects` | Stateful coordination, RPC, SQLite storage, alarms on Durable Objects |
 | `sandbox-sdk` | Sandboxed code execution (interpreters, CI/CD, untrusted code) |
-| `turnstile-spin` | End-to-end Turnstile (CAPTCHA) setup in a project |
 | `workers-best-practices` | Review/author Workers code against production best practices |
 | `wrangler` | Cloudflare Workers CLI reference for deploy/dev/manage across all bindings |
 | `web-perf` | Core Web Vitals / performance audit via Chrome DevTools MCP |
 
+Turnstile setup: use `cloudflare:turnstile-spin` from Cloudflare's official plugin ([`cloudflare/skills`](https://github.com/cloudflare/skills)); this plugin does not ship it. If that skill is not in your list yet, install the plugin in Claude Code, one command at a time, then reload or restart the session:
+
+```
+/plugin marketplace add cloudflare/skills
+/plugin install cloudflare@cloudflare
+```
+
 ### Ask-first skills (model-invoked, user-approved)
 
-`autopilot`, `memory-to-skill`, `agent-pairing`, `cleanup-branch`, `epic`, `/pr cleanup` (only that verb of the `pr` router), `/memory distill` and `/task track` (only that verb of the `task` router; `/task list`, `next`, `sweep` and the rest stay unprompted) are model-visible, but the plugin's `hooks/skill-ask.sh` PreToolUse hook (matcher `Skill`) makes Claude Code prompt you before the model may run them. Typed `/skill` is unaffected. Edit `hooks/ask-skills.txt` to change the list (a `name:verb` line asks only when the first word of the call's args is `verb`). Headless `-p`, `dontAsk` and dispatched sub-agents cannot answer the prompt, so the call is denied there. Every other skill is model-invocable with no prompt.
+`autopilot`, `memory-to-skill`, `agent-pairing`, `cleanup-branch`, `epic`, `/pr cleanup` (only that verb of the `pr` router), `/memory distill` and `/task new <link>` (only filing from a link; `/task new` with a description, `list`, `next`, `queue`, `sweep` and the rest stay unprompted) are model-visible, but the plugin's `hooks/skill-ask.sh` PreToolUse hook (matcher `Skill`) makes Claude Code prompt you before the model may run them. Typed `/skill` is unaffected. Edit `hooks/ask-skills.txt` to change the list (a `name:verb` line asks only when the first word of the call's args is `verb`). Headless `-p`, `dontAsk` and dispatched sub-agents cannot answer the prompt, so the call is denied there. Every other skill is model-invocable with no prompt.
 
 ### Plugin tools
 
@@ -231,9 +244,21 @@ The plugin's `hooks/rm-guard.sh` PreToolUse hook (matcher `Bash`) backs the "not
 - **Blocked:** `rm`, `unlink`, `find ... -delete`, `find ... -exec rm`, `xargs rm`, also as `/bin/rm`, `command rm`, `sudo rm`, `\rm`, and inside `&&`, `;`, `|`, `$( )`, backticks, `( )`, `bash -c '...'`, `eval`, `trap`, and a heredoc or pipe fed to a shell.
 - **Not blocked:** `git rm`, `docker rm`, `npm rm`, `kubectl delete`, `rmdir`, and the word `rm` as data (quoted strings, `echo`, `grep`, commit messages).
 - **Allowed without trashing:** every target resolves strictly under `/tmp`, `/private/tmp` or `$TMPDIR` (simple `VAR=/tmp/x`, `cd`, `~`, `$TMPDIR` and `$(mktemp -d)` are followed; `..` and symlinks are resolved). A target the hook cannot resolve (`$(...)`, unknown `$VAR`, braces, `xargs` stdin) counts as outside temp.
+- **A `cd` counts only when it is sure to have happened:** joined to the delete by `&&`, followed by `|| exit` or `|| return`, under `set -e`, or into a folder that exists now (or that a `mkdir` of the same command makes). Otherwise the folder before it counts too: `cd /tmp/x; rm -rf data` is refused while `/tmp/x` is absent, and so is a delete after `if ...; then cd /tmp/x; fi` or `false && cd /tmp/x`. Write `cd <dir> && rm ...`, or name the absolute path.
 - **Fails open:** an unparsable command, a missing `python3` or an analyzer error allows the call and prints one `rm-guard:` line on stderr.
 - **Override:** set `CCXP_ALLOW_RM=1` in the environment of the Claude Code process (for example the `env` block of `settings.json`, or the shell that starts `claude`). An inline `CCXP_ALLOW_RM=1 rm ...` in the command does not count.
 - **Scope:** a backstop for the common paths, not a sandbox. `bash script.sh`, `python -c 'shutil.rmtree(...)'`, `git clean` and similar still delete. Hooks load at session start: after `/plugin update`, start a new session.
+
+### Unreadable commands answered No (`unreadable-command` hook)
+
+The plugin's `hooks/unreadable-command.sh` PermissionRequest hook (matcher `Bash`) spares you reading code at a permission prompt: when Claude Code is about to ask you to approve a command that nobody can judge at a glance, it answers No and tells the agent to write it again. It runs for the prompts of background agents too, and for safety-check prompts in bypass-permissions mode. A command that never prompts is never touched.
+
+- **Refused:** code on the command line (`python3 -c`, `node -e`, `bash -c`, ...) of several lines, over 100 characters or with quotes of both kinds; a heredoc, here-string or pipe of text that feeds an interpreter, a remote shell or a database; a heredoc or multi-line text that writes a code file; `eval`; a `$( )` that names what is written or deleted, or that sits inside another one; more than 6 commands in one call; a command of over 400 characters outside quotes.
+- **Left to you:** a short, plain command that needs your consent (a push, an install, a delete you can read), quoted messages, a commit message or a PR body by heredoc, a heredoc that only writes prose.
+- **Never approves:** its only answer is No; anything else is silence.
+- **Fails quiet:** missing `python3`, unreadable input or an analyzer error leaves the prompt as it was.
+- **Off switch:** `CCXP_UNREADABLE_DENY=0` in the environment of the Claude Code process (on by default). Tests: `tests/unreadable_command_hook.bats`.
+- **Scope:** the hook gets no warning text, so it judges the command itself: a prompt for a command these rules call readable still reaches you, and a script file is not opened.
 
 ### Secret guard (`secret-guard` hook)
 
@@ -261,6 +286,8 @@ The plugin's `hooks/env-guard.sh` PreToolUse hook (matcher `Bash`, after `secret
 ### Terms hook (ccxp-agent acronym memory)
 
 The plugin's `hooks/dop-hook.sh` (PreToolUse, matcher `Agent`) is the token throttle: `agent-pairing/scripts/usage-mode.sh` projects when the 5-hour DAY and 7-day WEEK limits run out and sets a mode (GREEN no cap, AMBER 1 job at a time, RED 0: no new job of any kind, no override; an owner cap `dop-gate.sh cap set <n>` lowers GREEN; AMBER whenever a window would run out before its reset), and the hook (with `job-launch.sh`) refuses a numbered job dispatch beyond it with `AMBER: 1 job at a time, queued`, `RED: no new jobs, queued` or `DOP cap <n>: queued`. A refused job is held, with its prompt, by `hud/scripts/ledger.sh queue add` (it survives a restart, is never counted as running) and the HUD shows `⏳ n` next to WORKING; the dispatcher `queue pop`s and dispatches it when a job finishes and the gate has a slot. The dispatcher always stays on opus (there is no model switching, so nothing to type with `/model`); jobs run on sonnet or haiku, never fable. The HUD shows the runout marker `$` and `mode 🟢 G|🟡 A|🔴 R`. Details and worked examples: `agent-pairing/model-picking.md`.
+
+A job is started with one command, `agent-pairing/scripts/dispatch.sh`: gate, number, brief, context file, acceptance checks and ledger row in that order, and nothing registered when a part is missing. The owner's words reach the brief from stdin or a file (`--authz <file|->`), never as a shell argument. The same `Agent` hook refuses a numbered call of the dispatcher (or one whose prompt says it is that job) when the job has no ledger row, brief or checks (on by default; off: `CCXP_DISPATCH_GUARD=0`). `hooks/checks-guard.sh` (PreToolUse, `Read|Grep|Glob|Bash`) refuses a sub-agent's read of a job's acceptance checks; it stops an accident, not intent (off: `CCXP_CHECKS_GUARD=0`; `agent-pairing/delivery.md`).
 
 The one exception is the local lane: `agent-pairing/scripts/local-job.py` runs a read-only lookup, extraction, batch of extractions or closed question about pictures on a local Ollama model (loopback only, fenced by `sandbox-exec`, macOS), in every mode and uncounted. `agent-pairing/scripts/scout.py` uses it for a script-checked reading list before a job (on where the lane is set up; `CCXP_SCOUT=0` turns it off). `agent-pairing/scripts/local-code.py` lets the local model write a small tested change in a throwaway copy, for one Claude job to review and merge several together (`CCXP_CODE=0` turns it off). See `agent-pairing/local-lane.md`.
 
@@ -356,7 +383,8 @@ repo's cwd, not this repo's. Scripts must:
   (see `_taskid/in-this-repo.sh` for the pattern).
 - Accept a `REPO` env var override for explicit targeting.
 - Read shared config (e.g. `SLACK_WEBHOOK_URL`) from `~/.claude/.env`
-  first, then `$(pwd)/.env`.
+  first, then `$(pwd)/.env`, with `ccxp_env_value` (`_session/profile-dir.sh`);
+  never `source` a repo's `.env`, which would run it.
 
 ### `dev/EPICS/E*.md` / `dev/ROADMAP.md` format (local to each repo)
 
@@ -411,8 +439,10 @@ stay invisible as skills). Current set:
     with write access per repo. Link it as `gh` and `git` in a directory early
     on `PATH` (the owner uses `~/workspace/.bin`); argv[0] selects implicit
     mode, which acts only under `~/workspace` and passes through to the real
-    tool elsewhere or on any picker failure. `/migrate` offers the install
-    (unit `7.17.0-ccxp-gh-install`).
+    tool elsewhere or on any picker failure. A `GH_TOKEN` you set is used as it
+    is: no account is picked. `/migrate` offers the install
+    (unit `7.17.0-ccxp-gh-install`); after a change of the source, run
+    `install.sh` again.
   - **Without the binary** bare `gh`/`git` run as the real tools (no per-repo
     account switching; fine on a GitHub Actions runner, which uses `GH_TOKEN`).
 - `_session/` — on-main task claim lock, Project V2 board mirror,
@@ -436,5 +466,6 @@ stay invisible as skills). Current set:
 
 ## Migration notes
 
+- The skill `turnstile-spin` was removed in 11.0.0; use `cloudflare:turnstile-spin` from Cloudflare's official plugin (install commands under "Cloudflare developer platform" above). A copy the old skill saved into a project (`.claude/skills/`) is the project's own file and stays: delete or replace it there.
 - `/ccxp-skills:update` was removed in the next release; use `/plugin`. The `ccxp-agent` persona refreshes automatically (`hooks/persona-check.sh`), so the `/agent-pairing update` subcommand was removed too (`/agent-pairing on|off|status` stay).
 - The opt-in auto-update hook (`/update auto on|off|status`) was removed with it; use the marketplace auto-update toggle in `/plugin` or the `extraKnownMarketplaces.ccxp-skills.autoUpdate` settings key.

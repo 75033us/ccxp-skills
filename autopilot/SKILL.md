@@ -13,7 +13,7 @@ While `on`, keep running `/drive` one task after another, using `ScheduleWakeup`
 Exactly one of these (case-insensitive; `config` takes its own sub-arguments, nothing else is accepted). There is no duration argument and no resume token.
 
 - `on` — start the loop, or (when already on) run the next cycle if one is due. Binds the active repo (target and binding: `binding.md`).
-- `off` — stop the loop and remove the dispatch clone. Phase 0.1.
+- `off` — stop the loop and remove the dispatch clone (one with work found nowhere else stays). Phase 0.1.
 - `pause` / `resume` — stop dispatching but keep the clone and state / continue. Phase 0.1.
 - `status` — read-only report. Phase 0.
 - `config [show]` / `config set <key> <value>` / `config reset [<key>]` — view or change the settings in the config file. Phase 0.2. It reads and writes only that file: it never starts, stops, pauses or dispatches the loop and never calls `ScheduleWakeup`.
@@ -59,7 +59,7 @@ Touches neither the state file nor the schedule; a running loop reads the value 
 
 1. `ScheduleWakeup(stop: true)` first, always (for `off` and `pause`).
 2. A sub-agent dispatched (mid-cycle: the cycle agents)? `SendMessage` each to commit and push WIP (no PR needed, `/drive` resumes from a pushed branch) and report; wait up to 2 minutes, then `TaskStop`. When they have reported (or been stopped), run `autopilot-state.sh busy off`.
-3. `off`: first `ROOT=$(autopilot-state.sh target --path)`, then `autopilot-state.sh off` prints `off <clone-path>` (plus a `clone <path>` line per extra slot clone) and clears the binding. Capture the final report **before** removing the clone, from the clone's fresh `main`: `git -C <clone-path> pull -q`, then `AUTOPILOT_TARGET_ROOT=$ROOT AUTOPILOT_REPO_ROOT=<clone-path> autopilot-state.sh final-report > <tmp file>` (Phase 5). Then remove each clone directory with `rm -rf` of the literal path (they are under `/tmp`, which the rm-guard hook allows) and post the saved report to the user. `noop` (already off, or nothing to pause): report the current state and stop.
+3. `off`: first `ROOT=$(autopilot-state.sh target --path)`, then `autopilot-state.sh off` prints `off <clone-path>` (plus a `clone <path>` line per extra slot clone) and clears the binding. Capture the final report **before** removing the clone, from the clone's fresh `main`: `git -C <clone-path> pull -q`, then `AUTOPILOT_TARGET_ROOT=$ROOT AUTOPILOT_REPO_ROOT=<clone-path> autopilot-state.sh final-report > <tmp file>` (Phase 5). Then `bash <skills-root>/_worktree/only-here.sh remove-clone <clone-path> [<clone-path> ...]`: it moves to the Trash only a clone whose work all exists elsewhere. Post the saved report and every `kept <path>: <why>` line to the user (exit 10: a clone stayed; never remove it any other way). `noop` (already off, or nothing to pause): report the current state and stop.
 4. `pause`: `autopilot-state.sh pause` (`noop` if not on: report the state); keep the clone and state; report.
 5. `resume`: `autopilot-state.sh resume` prints `dispatch` (go to Phase 3 now) or `busy` (the interrupted cycle is still finishing: do nothing, its Phase 4 re-reads `on` and arms the next wake) or `noop` (not paused: report).
 
@@ -83,7 +83,7 @@ Only when a cycle is about to be dispatched, never for a skipped visit (probes d
 
 ### Phase 3: Walk the queue, run one cycle
 
-**Dispatch clone** (once per run, one per slot; the same path keeps the same `claimant_id`). Read `dispatch_clone_path`; if `null` or missing, create it (full clone, never a worktree or shallow; a dirty or mid-rebase leftover: remove it and re-run) and record the path:
+**Dispatch clone** (once per run, one per slot; the same path keeps the same `claimant_id`). Read `dispatch_clone_path`; if `null` or missing, create it (full clone, never a worktree or shallow; a dirty or mid-rebase leftover: `bash <skills-root>/_worktree/only-here.sh remove-clone --aside <clone-path>`, report a `moved aside` line, and re-run) and record the path:
 
 ```bash
 REPO_ROOT="$(bash <skills-root>/autopilot/scripts/autopilot-state.sh target --path)"
@@ -95,7 +95,7 @@ CLONE_PATH="$(bash <skills-root>/autopilot/scripts/autopilot-state.sh clone-path
 
 Rules: nothing is written to a task file to say why a cycle could not finish it, and `queue.md` is never reordered by the loop. A task with open `depends_on` yields its first free open leaf (`todo-deps.sh leaf`; none free means it is passed over); an external `depends_on` entry (`person:`/`ext:` included) reads `NOT-READY` in the script, and an explicit `/drive` of that goal chases it (`drive/SKILL.md` Phase 6 step 1a); a `target-repo:` naming another repo is passed over by rule; `SUPERVISED`, `BLOCKED`, `needs manual` and `sign-off` are plain prose (d174). Task size is never a reason to stall.
 
-**Dispatch** (`probe-decision` said `dispatch`, or an idle lap found `drift`): Phase 2, then `autopilot-state.sh busy on "$ID"`, then an `Agent` call (`subagent_type: general-purpose`, no `isolation`, `model` via `pick-model.sh`) whose prompt is `autopilot-state.sh dispatch-prompt "$CLONE_PATH" "$ID"` (self-contained; template `autopilot/dispatch-prompt.md`; an empty id means bare `/drive --auto-selected --no-isolate`). Big tasks: no size limit, the sub-agent splits into sub-tasks (give the original `depends_on: [<sub-ids>]`, `/task stage` each) and `/drive`s the first. Note the `agentId`; its ledger start line passes `--flags autopilot --agent general-purpose/$MODEL --class code` (HUD `running r<n>`). Never start a second cycle in one slot. A `/task sweep` park ask needs a human: the sub-agent reports it `STUCK`. Parallel or urgent: `parallel.md`.
+**Dispatch** (`probe-decision` said `dispatch`, or an idle lap found `drift`): Phase 2, then `autopilot-state.sh busy on "$ID"`, then an `Agent` call (`subagent_type: general-purpose`, no `isolation`, `model` via `pick-model.sh`) whose prompt is `autopilot-state.sh dispatch-prompt "$CLONE_PATH" "$ID"` (self-contained; template `autopilot/dispatch-prompt.md`; an empty id means bare `/drive --auto-selected --no-isolate`). Big tasks: no size limit, the sub-agent splits into sub-tasks (give the original `depends_on: [<sub-ids>]`, `/task queue` each) and `/drive`s the first. Before the call, its ledger start line passes `--flags autopilot --agent general-purpose/$MODEL --class code` (HUD `running r<n>`). Never start a second cycle in one slot. A `/task sweep` park ask needs a human: the sub-agent reports it `STUCK`. Parallel or urgent: `parallel.md`.
 
 Wait for the completion notification; don't poll. A failed dispatch or an unparseable report is **Stuck** ("dispatch failed or report unparseable"). An `off`/`pause` arriving during the wait takes priority (Phase 0.1).
 
@@ -114,7 +114,7 @@ Then run `autopilot-state.sh classify <verified-file>` (and `plan`, `attention` 
 - **probed**: only `NEEDS-ATTENTION: T<id> — [probe] <reason>`: `/drive` stopped at its read-only first phase, no claim. Not a cycle: never counts toward `daily_cycle_cap`, wake 60 s.
 - **idle**: nothing eligible (an idle lap). Retry every `idle_retry_minutes`.
 
-**Visit (before `record`).** For the cycle's task (the id from `busy on`; none for a bare `/drive`): `autopilot-state.sh plan <verified-file> --fallback <id>` gives that id `advanced` or `stalled` (ignore other ids it names); run `task-ready.sh <id> --root "$CLONE_PATH"` once more (after a pull and the cycle's own claim release) and pass its `snapshot:` digest, quoted (`""` when empty): `autopilot-state.sh visit <id> advanced|stalled "<reason>" "$SNAP"`. A stalled visit is a record, never a skip list; no `/task bottom`, no `queue.md` edit, no housekeeping agent or PR. A report naming no task, an unparseable one and a failed dispatch are `stalled`.
+**Visit (before `record`).** For the cycle's task (the id from `busy on`; none for a bare `/drive`): `autopilot-state.sh plan <verified-file> --fallback <id>` gives that id `advanced` or `stalled` (ignore other ids it names); run `task-ready.sh <id> --root "$CLONE_PATH"` once more (after a pull and the cycle's own claim release) and pass its `snapshot:` digest, quoted (`""` when empty): `autopilot-state.sh visit <id> advanced|stalled "<reason>" "$SNAP"`. A stalled visit is a record, never a skip list; no `/task queue ... bottom`, no `queue.md` edit, no housekeeping agent or PR. A report naming no task, an unparseable one and a failed dispatch are `stalled`.
 
 Then `autopilot-state.sh record <outcome> <merged-count> <task-id> "<reason>"` with the `classify` fields (id `-`: pass `""`); it prints a notice kind or `none` and sets the next wake time. **Notify** each non-`none` kind: `autopilot-state.sh notify <kind> "<text>"`, one concise bullet list (`idle` names the stalled visits from `report` and says retries are silent; `resumed` says work is flowing; `stuck` names task and reason; `waiting` names the PR; `capped` names the cap). It never errors: never retry or escalate it.
 
@@ -145,7 +145,7 @@ Every `T<id>`/`PR #<n>` carries a short slug (bare id if it cannot be recovered)
 - **Needs-your-attention filter**: only items no skill can resolve unattended. Exclude tasks that only wait on open `depends_on` and an open PR with routine CI/review/rebase work (drained by the next `/drive` Phase 0). Include the stalled visits of `visit_log`, `last_outcome == "stuck"`, and tasks whose `status:` names a human-only condition.
 - **Never loop inside one turn.** One cycle (per slot) is exactly one `ScheduleWakeup` boundary.
 - **One run per repo, best-effort.** No lock beyond the state file's write lock, the busy marks and `next_wake_at`.
-- **Idle is not a stop.** Going idle notifies once; retries are silent; new work (`/task stage`, `/task sweep`) is picked up on the next retry.
+- **Idle is not a stop.** Going idle notifies once; retries are silent; new work (`/task queue`, `/task sweep`) is picked up on the next retry.
 
 ## Cross-references
 

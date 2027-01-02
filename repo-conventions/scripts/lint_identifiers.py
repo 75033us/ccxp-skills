@@ -26,11 +26,11 @@ A bare ``term`` (no ``=``) is still flagged, just reported without a
 suggestion.
 
 Modes: ``--all`` (every tracked file under repo_path, wired into
-``lint.sh``) / ``--changed <files>`` (wired into CI + ``/task migrate``);
+``lint.sh``) / ``--changed <files>`` (wired into CI + ``/task send``);
 ``--fix`` substitutes any DENYLIST hit that carries a mapped placeholder,
 in place. A hit with no mapping (or any structural hit) still fails even
 under ``--fix`` — there is nothing safe to substitute — which is what
-gives ``/task migrate`` its "genericize on the way in, or refuse" behavior.
+gives ``/task send`` its "genericize on the way in, or refuse" behavior.
 """
 import argparse
 import os
@@ -71,10 +71,15 @@ _PRIVATE_IPV4 = re.compile(
     r"|172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3})\b"
 )
 
-# GitHub / AWS-style credential tokens — structural, no company data needed.
+# GitHub (classic and fine-grained), GitLab and AWS credential tokens — structural, no company data needed.
 _CREDENTIAL_TOKEN = re.compile(
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16})\b"
+    r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}\b|AKIA[0-9A-Z]{16}\b"
+    r"|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,})"
 )
+
+
+class DenylistError(Exception):
+    """A configured denylist file cannot be read: nothing was checked against it."""
 
 # Personal absolute home-dir paths — /home/<name> where <name> isn't a
 # small generic allowlist: standard CI-runner/container/cloud-image default
@@ -107,6 +112,13 @@ class Finding:
         self.term = term
         self.suggestion = suggestion
 
+    @property
+    def shown(self):
+        """The term as it may be printed: a credential never goes to a log whole."""
+        if self.category == "credential-token":
+            return f"{self.term[:4]}... ({len(self.term)} characters, not printed)"
+        return self.term
+
     def __eq__(self, other):
         return (
             isinstance(other, Finding)
@@ -115,7 +127,7 @@ class Finding:
         )
 
     def __repr__(self):
-        return f"Finding({self.category!r}, {self.term!r}, {self.suggestion!r})"
+        return f"Finding({self.category!r}, {self.shown!r}, {self.suggestion!r})"
 
 
 def repo_slug(repo_root="."):
@@ -143,13 +155,14 @@ def denylist_from_env():
     """[(term, suggestion_or_None), ...] from INTERNAL_IDENTIFIERS_FILE (a
     path to a newline-delimited file) or INTERNAL_IDENTIFIERS (an inline
     comma/newline-separated value). Each entry is ``term`` or
-    ``term=placeholder``. Unset/empty -> []."""
+    ``term=placeholder``. Unset/empty -> []. A named file that cannot be
+    read raises DenylistError."""
     path = os.environ.get("INTERNAL_IDENTIFIERS_FILE")
     if path:
         try:
             raw = Path(path).read_text(encoding="utf-8")
-        except OSError:
-            raw = ""
+        except (OSError, UnicodeDecodeError):
+            raise DenylistError("INTERNAL_IDENTIFIERS_FILE cannot be read: nothing was checked")
     else:
         raw = os.environ.get("INTERNAL_IDENTIFIERS", "")
     entries = []
@@ -290,7 +303,7 @@ def main(argv=None):
                      help="don't exempt repo_path's own slug from denylist/"
                           "private-repo-link hits. Use this when repo_path "
                           "is not the repo being protected -- e.g. "
-                          "/task migrate invokes this script with its cwd "
+                          "/task send invokes this script with its cwd "
                           "at the SOURCE repo being migrated OUT of, which "
                           "is exactly the repo an operator would list in "
                           "INTERNAL_PRIVATE_REPOS; the default own-slug "
@@ -300,7 +313,11 @@ def main(argv=None):
     ap.add_argument("repo_path", nargs="?", default=".")
     args = ap.parse_args(argv)
 
-    denylist = denylist_from_env()
+    try:
+        denylist = denylist_from_env()
+    except DenylistError as e:
+        print(f"❌ {e}")
+        return 2
     private_repos = private_repos_from_env()
     own_slug = None if args.no_own_repo_exclusion else repo_slug(args.repo_path)
 
@@ -331,13 +348,13 @@ def main(argv=None):
             if new_text != text:
                 f.write_text(new_text, encoding="utf-8")
             for uf in unmapped:
-                print(f"❌ {f}: {uf.category}: {uf.term} (no safe auto-replacement)")
+                print(f"❌ {f}: {uf.category}: {uf.shown} (no safe auto-replacement)")
             total_unmapped += len(unmapped)
             total_findings += len(findings)
         else:
             for finding in findings:
                 suggestion = f" (suggest: {finding.suggestion})" if finding.suggestion else ""
-                print(f"❌ {f}: {finding.category}: {finding.term}{suggestion}")
+                print(f"❌ {f}: {finding.category}: {finding.shown}{suggestion}")
             total_findings += len(findings)
 
     if args.fix:

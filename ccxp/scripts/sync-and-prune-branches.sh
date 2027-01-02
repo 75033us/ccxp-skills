@@ -4,7 +4,8 @@
 # ccxp Phase 0 (Sync): fast-forwards the working repo and the shared skills
 # repo to origin/main, then deletes local branches whose remote tracking ref
 # is gone (PRs already merged + remote branch auto-deleted by
-# `gh pr merge --delete-branch`). Inlines the /cleanup-branches workflow so
+# `gh pr merge --delete-branch`) and that hold nothing only there
+# (_worktree/only-here.sh); every other one stays, with a line saying why. Inlines the /cleanup-branches workflow so
 # the cron-driven ccxp run stays self-contained — no nested skill dispatch.
 #
 # Operates on the git repo of the current working directory (or the one
@@ -30,13 +31,16 @@
 #                       a note; an explicit --skills-dir is always enforced.
 set -euo pipefail
 
+# resolved before any cd: the script may be run by a relative path
+script_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
 # Default: the shared ccxp-skills checkout containing this very script.
 # This script physically lives at <ccxp-skills>/ccxp/scripts/, so two levels
 # up from its own directory ($BASH_SOURCE) is always the repo root —
 # regardless of $HOME, how this repo was installed (plain clone, plugin
 # cache, cron box, interactive clone), or whether ~/.claude/skills exists or
 # points somewhere unrelated (T20260925-159860).
-skills_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+skills_dir="$script_root"
 skills_dir_explicit=0
 worktrees=0
 repo="."
@@ -122,22 +126,24 @@ if [ "$sync_skills" -eq 1 ]; then
   git -C "$skills_dir" pull --ff-only
 fi
 
-# 3. Delete local branches whose remote tracking ref is gone
+# 3. Delete local branches whose remote tracking ref is gone, unless one holds work found nowhere else
+# shellcheck source=_worktree/only-here.sh
+source "$script_root/_worktree/only-here.sh"
 CURRENT=$(git branch --show-current)
 DEFAULT=$(git remote show origin 2>/dev/null | sed -n 's/.*HEAD branch: //p')
 STALE=$(git for-each-ref --format='%(refname:short) %(upstream:track)' refs/heads \
   | awk '$2 == "[gone]" {print $1}' \
   | grep -Fxv "${DEFAULT:-main}" | grep -Fxv "${CURRENT:-main}" || true)
 if [ -n "$STALE" ]; then
-  echo "$STALE" | while read -r branch; do
-    [ -n "$branch" ] && git branch -D "$branch"
-  done
-  echo "Phase 0: deleted $(echo "$STALE" | wc -l | tr -d ' ') stale local branches."
+  # $repo is the cwd since the cd above
+  oh_delete_gone . "$STALE"
+  if [ "$OH_DELETED" = 1 ]; then echo "Phase 0: deleted 1 stale local branch."
+  else echo "Phase 0: deleted $OH_DELETED stale local branches."; fi
 else
   echo "Phase 0: no stale local branches to delete."
 fi
 
 # 4. Opt-in: report stale worktrees (dry run; the sweep never removes without --apply)
 if [ "$worktrees" -eq 1 ]; then
-  bash "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/_repos/worktrees.sh" sweep --repo . || true
+  bash "$script_root/_repos/worktrees.sh" sweep --repo . || true
 fi

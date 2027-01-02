@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# _queue/queue-op.sh — the mechanical half of /task stage, /task top and /task bottom:
+# _queue/queue-op.sh — the mechanical half of /task queue:
 # resolve task ids to dev/TODO files, expand blocker chains, edit queue.md
 # through queue.sh (never by hand) and print the confirmation block. Landing
 # the change (branch, PR, merge) stays with the skill (_gh/land.sh, /pr address).
@@ -25,7 +25,7 @@
 # A repeated id keeps its first occurrence. --dry-run computes and prints but
 # does not write queue.md.
 # stdout: the confirmation block, then `CHANGED=0|1` and `UNTRACKED=<paths>`
-# (task files not yet tracked by git, repo-relative, space separated: pass them
+# (task files HEAD does not hold at that path, and the parked path a revived one left; repo-relative, space separated: pass them
 # to land.sh). Prose diagnostics go to stderr.
 # Exit: 0 ok, 1 unresolvable id / --before target not queued, 2 usage,
 # 3 stage had nothing to add, 4 blocker cycle, chain over 10 hops, or the
@@ -294,7 +294,7 @@ function queue_op_main() {
   for id in "${IDS[@]}"; do qo_resolve "$id" >/dev/null; done
   if [ -n "$BEFORE" ]; then
     qo_resolve "$BEFORE" >/dev/null
-    { [ -f "$real" ] && q_has "$real" "$BEFORE"; } || qo_die 1 "$BEFORE is not in queue.md; /task stage it first or drop --before"
+    { [ -f "$real" ] && q_has "$real" "$BEFORE"; } || qo_die 1 "$BEFORE is not in queue.md; /task queue it first or drop --before"
   fi
   if [ "$verb" = top ]; then
     local chain rev l k x
@@ -332,12 +332,22 @@ function queue_op_main() {
     mkdir -p "$(dirname "$real")"; cat "$QT" > "$real"
   fi
 
-  local untracked="" rel all=("${IDS[@]}")
+  # UNTRACKED: every task file HEAD does not hold at this path (new, or moved here as a revived parked task
+  # is), plus the parked path it left, so that landing the listed paths lands the move (T20261230-160769)
+  local untracked="" rel old all=("${IDS[@]}")
   [ "$verb" = top ] && all=("${EXP[@]}")
   if git -C "$REPO" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     for id in "${all[@]}"; do
       rel="dev/TODO/$(qo_file "$id" | sed 's|.*/||')"
-      git -C "$REPO" ls-files --error-unmatch -- "$rel" >/dev/null 2>&1 || untracked="${untracked:+$untracked }$rel"
+      git -C "$REPO" cat-file -e "HEAD:./$rel" 2>/dev/null && continue
+      untracked="${untracked:+$untracked }$rel"
+      old="dev/PARKING/${rel##*/}"
+      if [ ! -e "$REPO/$old" ] && git -C "$REPO" cat-file -e "HEAD:./$old" 2>/dev/null; then
+        # after `git mv` the old path is in no index entry and `git add` refuses it: unstage the move
+        [ "$DRY" = 1 ] || git -C "$REPO" ls-files --error-unmatch -- "$old" >/dev/null 2>&1 \
+          || git -C "$REPO" reset -q HEAD -- "$old" "$rel" >&2
+        untracked="$untracked $old"
+      fi
     done
   fi
   printf 'CHANGED=%s\nUNTRACKED=%s\n' "$changed" "$untracked"

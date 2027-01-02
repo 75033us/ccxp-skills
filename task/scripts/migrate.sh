@@ -105,7 +105,7 @@ mt-target-blocked-by() {
   return 0
 }
 
-# --- queue.md append-or-insert-before (Solution — reuses /task stage's algorithm) -
+# --- queue.md append-or-insert-before (Solution — reuses /task queue's algorithm) -
 
 # mt-queue-insert <queue-file> <task-id> <slug> <title> <blocks-task-id>
 # Thin wrapper over the shared _queue/queue.sh: append, unless blocks-task-id
@@ -157,7 +157,7 @@ mt-stage-copy() {
 # target's origin, never in <target-dir> itself (it may be a live session's
 # working tree; <target-dir> is read only for its origin URL). Prints the PR URL.
 # Exit: 0 ok; 9 identifier refusal; 10 no origin / clone failed; 5 collision in
-# the fresh clone; 11 destination branch already pushed; 12 lint_tasks rejected;
+# the fresh clone; 11 destination branch already pushed; 12 lint_tasks or the secret gate rejected;
 # 13 push or PR creation failed. Source side (step 7) is NOT touched here.
 mt-land-destination() {
   local source_file="$1" target_dir="$2" task_id="$3" slug="$4" title="$5" target_blocks="$6"
@@ -177,7 +177,8 @@ mt-land-destination() {
 
 mt-land-in-clone() {
   local source_file="$1" url="$2" task_id="$3" slug="$4" title="$5" target_blocks="$6" branch="$7" clone="$8"
-  local out pr_url lint_tasks
+  local out pr_url lint_tasks gate
+  gate="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/gcpr/scripts/gcpr-prep.sh"
   if ! git clone -q "$url" "$clone/repo" 2>/dev/null; then
     echo "migrate-task: could not clone the target's origin" >&2
     return 10
@@ -204,9 +205,14 @@ mt-land-in-clone() {
   [ -f "$repo/dev/TODO/queue.md" ] || : > "$repo/dev/TODO/queue.md"
   mt-queue-insert "$repo/dev/TODO/queue.md" "$task_id" "$slug" "$title" "$target_blocks" || return 13
   git -C "$repo" add dev/TODO || return 13
-  if ! git -C "$repo" commit -q -m "docs(tasks): migrate in ${task_id}" -m "Moved from another repo via /task migrate." ; then
+  if ! git -C "$repo" commit -q -m "docs(tasks): migrate in ${task_id}" -m "Moved from another repo via /task send." ; then
     echo "migrate-task: commit failed in the target clone (git identity configured?)" >&2
     return 13
+  fi
+  # what the push publishes passes the secret and name gate first
+  if ! (cd "$repo" && bash "$gate" prepush >&2); then
+    echo "migrate-task: the secret or name gate blocked the push: nothing was published" >&2
+    return 12
   fi
   if ! git -C "$repo" push -q origin "$branch" 2>/dev/null; then
     echo "migrate-task: push to target origin failed" >&2
@@ -214,7 +220,7 @@ mt-land-in-clone() {
   fi
   if ! pr_url="$(cd "$repo" && gh pr create --head "$branch" \
       --title "docs(tasks): migrate in ${task_id}" \
-      --body "Adds ${task_id} (${title}) to dev/TODO/ and queue.md, migrated via /task migrate.")"; then
+      --body "Adds ${task_id} (${title}) to dev/TODO/ and queue.md, migrated via /task send.")"; then
     echo "migrate-task: branch $branch pushed but 'gh pr create' failed — open the PR by hand" >&2
     return 13
   fi

@@ -13,7 +13,9 @@ Usage:
   skill_feedback.py codify ID EVAL_ID        close an item via an eval case
   skill_feedback.py dismiss ID "REASON"      close without an eval (not a bug)
 
-Log: dev/quality/skill-feedback.jsonl (override with SKILL_FEEDBACK_LOG).
+Log: dev/quality/skill-feedback.jsonl of a checkout; of an installed plugin,
+ccxp-skill-quality/ in the profile folder. SKILL_FEEDBACK_LOG overrides: from a
+checkout, name the profile's log that way to codify what was logged there.
 """
 import datetime
 import json
@@ -21,11 +23,13 @@ import os
 import sys
 from pathlib import Path
 
+import skill_records
+
 KINDS = ("correction", "misfire", "miss", "slow")
 
 
 def log_path():
-    default = Path(__file__).resolve().parents[2] / "dev" / "quality" / \
+    default = skill_records.records_dir(Path(os.path.abspath(__file__)).parents[2]) / \
         "skill-feedback.jsonl"
     return Path(os.environ.get("SKILL_FEEDBACK_LOG", default))
 

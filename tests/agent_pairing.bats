@@ -216,7 +216,7 @@ EOF
 @test "asset: dispatcher stays light, other-repo jobs make their own worktree, multi-repo and skill jobs covered" {
   local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
   grep -q 'Do not Read the CLAUDE.md into your own context' "$f"
-  grep -q 'git -C <clone> worktree add' "$f"
+  grep -q 'work in a fresh clone under /tmp' "$f"
   grep -q 'Never write in the shared clone' "$f"
   grep -q 'Skill-driven jobs' "$f"
   grep -q 'one job per repo' "$f"
@@ -231,14 +231,15 @@ EOF
 }
 
 @test "asset: HUD job ledger section has the start/finish lines every job prompt must carry" {
-  local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
+  local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md" t="$REPO_ROOT/agent-pairing/assets/job-brief.md"
   grep -q '^## HUD job ledger' "$f"
-  grep -q 'hud/scripts/ledger.sh"; CCXP_LEDGER_FILE=<abs path of THIS session.s ledger.json, from bash "\$L" file> bash "\$L" start <n> "<title>"' "$f"
-  grep -q 'bash "\$L" finish <n>' "$f"
-  grep -q 'As your very first action, before reading CLAUDE.md' "$f"
-  grep -q 'As your very last action' "$f"
-  grep -q 'The two HUD ledger lines (see "HUD job ledger")' "$f"
-  grep -q '`#<n> <title>`' "$f"
+  grep -qF '**Two lines in every job prompt**: the template writes' "$f"
+  grep -q '`#<n> <3-5 word title>' "$f"
+  # the lines themselves are in the one template, filled by dispatch.sh (tests/dispatch.bats reads a filled brief)
+  grep -q 'As your very first action, before reading anything else' "$t"
+  grep -q 'As your very last action' "$t"
+  grep -qF '{{START}}' "$t"
+  grep -qF '{{FINISH}}' "$t"
 }
 
 @test "asset: ledger carve-out is limited to the ledger.sh subcommands and Bash stays otherwise read-only" {
@@ -591,7 +592,7 @@ install_outdated_agent() {
   local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
   ! grep -q 'End every reply with the footer line' "$f"
   grep -q 'Do not end replies with a `Ledger: <path>` footer' "$f"
-  grep -q 'start <n> "<title>" --context' "$f"
+  grep -qF -- '--context "$context_file"' "$REPO_ROOT/agent-pairing/scripts/dispatch.sh"
   grep -q 'park <n> --context <abs path> --title' "$f"
   grep -q 'next add "<text>" --ref n<k> --context <abs path>' "$f"
 }
@@ -602,7 +603,8 @@ install_outdated_agent() {
   grep -q 'ledger.sh\|"\$L" reconcile --alive' "$f"
   grep -qF '"$L" reconcile --alive' "$f"
   grep -qF '"$L" resumed' "$f"
-  grep -q 'previous run was interrupted by a restart' "$f"
+  grep -qF 'dispatch.sh restart <n>' "$f"
+  grep -q 'previous run was interrupted by a restart' "$REPO_ROOT/agent-pairing/scripts/dispatch.sh"
   grep -q 'needs-confirmation' "$f"
   grep -qF -- '--prompt-stdin' "$f"
   # the step comes before the loop's later sections
@@ -647,7 +649,7 @@ install_outdated_agent() {
   grep -q 'ignore PR-branch runs' "$f"
   grep -q '`/rca <run>`' "$f"
   # persona wording moves to `/task <verb>` in its own owner-gated PR (T20261212-197892): accept both
-  grep -qE '`/(new-task|task new)`' "$f"; grep -qE '`/(top|task top)`' "$f"; grep -q '`/drive`' "$f"
+  grep -qE '`/(new-task|task new)`' "$f"; grep -qE '`/(top|task queue <id> top)`' "$f"; grep -q '`/drive`' "$f"
   grep -q 'immediately started investigation and create new task, top it, and drive it right away' "$f"
   grep -q 'at most N such jobs per turn, N from `bash <plugin-dir>/agent-pairing/scripts/ci-job-cap.sh` (default 6)' "$f"
   grep -q 'never re-dispatch the same run id' "$f"
@@ -698,7 +700,7 @@ install_outdated_agent() {
   f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
   grep -q 'The context file is a briefing, not a one-liner' "$f"
   grep -q 'Stub check' "$f"
-  grep -q 'refresh it at every milestone' "$f"
+  grep -q 'refresh it at every milestone' "$REPO_ROOT/agent-pairing/assets/job-brief.md"
   run grep -q 'small context file\|write that small file' "$f"
   [ "$status" -ne 0 ]
 }
@@ -830,7 +832,7 @@ install_outdated_agent() {
   grep -q 'dev/TODO' "$f"; grep -q 'design section' "$f"
   grep -q '`repo-changing`' "$f"; grep -q -- '--no-task' "$f"; grep -q -- '--task T<id>' "$f"
   [ -f "$d" ]
-  for w in 'Read-only' 'Machine-state' 'ledger' '/task top' '/pr address' '/pr land' 'dev/TODO/' 'd-ref'; do grep -q -- "$w" "$d"; done
+  for w in 'Read-only' 'Machine-state' 'ledger' '/task queue <id> top' '/pr address' '/pr land' 'dev/TODO/' 'd-ref'; do grep -q -- "$w" "$d"; done
   [ "$(wc -c < "$f")" -lt 48500 ]
 }
 
@@ -921,7 +923,7 @@ install_outdated_agent() {
 }
 
 @test "asset: persona carve-out lists every self-isolating skill" {
-  grep -qE '`/pr land`, `/(stage|task stage)`, `/(claim|task claim)` and `/ipm` isolate themselves' "$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
+  grep -qE '`/pr land`, `/(stage|task queue)` with no place word, `/(claim|task claim)` and `/ipm` isolate themselves' "$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
   ! grep -q 'does not yet' "$REPO_ROOT/agent-pairing/assets/ccxp-agent.md"
 }
 
@@ -950,7 +952,7 @@ install_outdated_agent() {
   grep -q 'real briefing file' "$f"
   grep -q 'Never put secrets in a prompt' "$f"
   grep -qF 'The carve-out is only `start`, `finish`, `reconcile`, `resumed`, `set-started`, `park`, `unpark`, `next`, `ref`, `set-counter`, `render`, `reply`, `check`, `decision`, `authz`' "$f"
-  grep -qF 'bash "$L" start <n> "<title>" --context <abs path of the job' "$f"
+  grep -qF '`dispatch.sh` does (`ledger.sh start .. --prompt-stdin`' "$f"
   grep -q 'Flag `needs-confirmation` for release, publish, promote or delete jobs' "$f"
   grep -q 'never a second writer on one file' "$f"
   # moved rules exist in the doc
@@ -996,41 +998,44 @@ install_outdated_agent() {
   grep -q 'consent.md' "$REPO_ROOT/agent-pairing/SKILL.md"
 }
 
-@test "asset: Writing a job prompt stays under the size cap; every job-prompt rule stays in the persona, detail lives in job-prompt.md (T20261211-309837)" {
+@test "asset: Writing a job prompt stays under the size cap; every job-prompt rule is in the one brief template, detail lives in job-prompt.md (T20261211-309837, T20261230-129241)" {
   local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md" d="$REPO_ROOT/agent-pairing/job-prompt.md"
+  local t="$REPO_ROOT/agent-pairing/assets/job-brief.md"
   local sec; sec="$(awk '/^## Writing a job prompt/{p=1;next} /^## /{p=0} p' "$f")"
   [ "${#sec}" -lt 3200 ]
   [ "$(wc -c < "$f")" -lt 48500 ]
   grep -q 'agent-pairing/job-prompt.md' "$f"
-  # rules every job prompt must carry stay in the persona
-  grep -q 'The repo context block (see "Repo context per job"), first, before the goal' "$f"
-  grep -q 'The two HUD ledger lines' "$f"
-  grep -q 'You cannot ask the user questions' "$f"
-  grep -q 'NEEDS INPUT: <question>' "$f"
-  grep -q 'Do not use Workflow or ScheduleWakeup' "$f"
-  grep -q 'at most 10 lines, outcome first' "$f"
-  grep -q 'Start every status message AND the `description` of every tool call with `\[#<n>\]`' "$f"
-  grep -q "Tag any sub-agent's \`description\` the same way and say so in its prompt" "$f"
-  grep -q 'The delete-ban line, worded as in "Deleting things"' "$f"
-  grep -q 'Never print, save or put secrets on a command line; mask long strings' "$f"
-  grep -q 'No `--admin` or branch-protection bypass; wait for ALL required checks before merging' "$f"
-  grep -q 'merge, push or release only where the user authorized it (quote that into the prompt)' "$f"
-  grep -q 'use the exact attribution lines from the session' "$f"
-  grep -q 'never to add a retry or skip a test to get green' "$f"
-  grep -q 'through the Skill tool, verbatim, to completion' "$f"
+  grep -qF 'agent-pairing/scripts/dispatch.sh --title' "$f"
+  grep -qF 'agent-pairing/assets/job-brief.md' "$f"
+  # rules every job brief must carry are in the template the command fills
+  grep -q 'You cannot ask the user questions' "$t"
+  grep -q 'NEEDS INPUT: <question>' "$t"
+  grep -q 'Do not use Workflow or ScheduleWakeup' "$t"
+  grep -q 'at most 10 lines, outcome first' "$t"
+  grep -qF 'Start every status message AND the `description` of every tool call with `[#{{N}}]`' "$t"
+  grep -q "Tag any sub-agent's \`description\` the same way and say so in its prompt" "$t"
+  grep -q 'Never delete with the shell. To delete anything, run' "$t"
+  grep -q 'Never print, save or put secrets on a command line; mask long strings' "$t"
+  grep -q 'No `--admin` or branch-protection bypass; wait for ALL required checks before merging' "$t"
+  grep -q 'merge, push or release only where the user authorized it' "$t"
+  grep -q 'use the exact attribution lines from your session' "$t"
+  grep -q 'never add a retry or skip a test to get green' "$t"
+  grep -q 'verbatim through the Skill tool, to completion' "$t"
   grep -q '\*\*Task per job\*\*' "$f"
-  grep -q 'never touch the user.s own clones, and trash the /tmp clone when done (never `rm`)' "$f"
+  grep -q 'never touch the user.s own clones, and trash the /tmp clone when done (never `rm`)' "$t"
   grep -q 'Explore. and .Plan. skip CLAUDE.md' "$f"
   grep -q 'pick-model.sh <kind> \[--owner m\]' "$f"
-  # throttling (d256-d258): the dispatcher stays on opus, jobs sonnet or haiku, no fable, fork not inherit, mode changes announced once
+  # throttling (d256-d258): the dispatcher stays on opus, jobs sonnet or haiku, no fable, a fork runs on the parent's model, mode changes announced once
   grep -q '^model: opus' "$f"
   grep -q 'usage-mode.sh --explain' "$f"
   grep -q 'mode now 🟡 AMBER: 1 job at a time' "$f"
-  grep -q 'it does not inherit your model' "$f"
+  grep -q 'a `fork` always runs on your model' "$f"
+  ! grep -q 'does not inherit your model' "$f"
   grep -q 'Judge each result for effectiveness' "$f"
   # moved detail exists in the doc
   grep -q 'agent-pairing/scripts/pick-model.sh <kind>' "$d"
-  grep -q 'does not inherit your model' "$d"
+  grep -q 'it runs on your model' "$d"
+  ! grep -q 'does not inherit' "$d" "$REPO_ROOT/agent-pairing/model-picking.md"
   grep -q 'never fable' "$d"
   grep -q 'a failing helper means `sonnet`' "$d"
   grep -q 'Pass `--owner <alias>`' "$d"
@@ -1068,4 +1073,53 @@ install_outdated_agent() {
   grep -q 'a total or ceiling he gave is the budget' <<<"$sec"
   grep -q 'do not ask again (the list still applies)' <<<"$sec"
   grep -q '^## Spending money' "$d"
+}
+
+@test "asset: the persona says where ledger.sh is, and that line finds it (T20261230-418512)" {
+  local f="$REPO_ROOT/agent-pairing/assets/ccxp-agent.md" line
+  line="$(grep -oE 'L="\$\(ls -d [^`]*hud/scripts/ledger.sh"' "$f")"
+  [ -n "$line" ] || { echo "no L=... in the persona"; return 1; }
+  local root="$BATS_TEST_TMPDIR/prof/plugins/cache/ccxp-skills/ccxp-skills"
+  mkdir -p "$root/9.9.0/hud/scripts" "$root/10.2.0/hud/scripts"
+  run env CLAUDE_CONFIG_DIR="$BATS_TEST_TMPDIR/prof" bash -c "$line; printf '%s' \"\$L\""
+  [ "$output" = "$root/10.2.0/hud/scripts/ledger.sh" ] || { echo "got: $output"; return 1; }
+  grep -qF "$line" "$REPO_ROOT/agent-pairing/hud-ledger.md"
+}
+
+@test "asset: no command in the persona or its docs takes the owner's words inside quotes (T20261230-418512)" {
+  local bad
+  bad="$(grep -nE -- "(--authz|--quote|job-resume\.sh <[^>]*>) \"<(the )?(user|owner|answer)[^\"]*>\"" \
+    "$REPO_ROOT/agent-pairing/assets/ccxp-agent.md" "$REPO_ROOT"/agent-pairing/*.md || true)"
+  [ -z "$bad" ] || { echo "$bad"; return 1; }
+}
+
+# A dotfiles profile links these files in: the link stays, the target gets the change (T20261230-172672).
+_perm() { stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"; }
+
+@test "on and off write through a linked settings.json and keep its mode" {
+  mkdir -p "$BATS_TEST_TMPDIR/dot"
+  mk_settings
+  mv "$CLAUDE_DIR/settings.json" "$BATS_TEST_TMPDIR/dot/settings.json"
+  chmod 600 "$BATS_TEST_TMPDIR/dot/settings.json"
+  ln -s ../dot/settings.json "$CLAUDE_DIR/settings.json"
+  run bash "$SCRIPT" on --claude-dir "$CLAUDE_DIR"
+  [ "$status" -eq 0 ]
+  [ -L "$CLAUDE_DIR/settings.json" ]
+  [ "$(jq -r .agent "$BATS_TEST_TMPDIR/dot/settings.json")" = "ccxp-agent" ]
+  [ "$(_perm "$BATS_TEST_TMPDIR/dot/settings.json")" = "600" ]
+  run bash "$SCRIPT" off --claude-dir "$CLAUDE_DIR"
+  [ "$status" -eq 0 ]
+  [ -L "$CLAUDE_DIR/settings.json" ]
+  [ "$(jq -r '.agent // "none"' "$BATS_TEST_TMPDIR/dot/settings.json")" = "none" ]
+}
+
+@test "update writes through a linked agent file" {
+  mk_settings_with_agent ccxp-agent
+  install_outdated_agent
+  mv "$CLAUDE_DIR/agents/ccxp-agent.md" "$BATS_TEST_TMPDIR/mine.md"
+  ln -s "$BATS_TEST_TMPDIR/mine.md" "$CLAUDE_DIR/agents/ccxp-agent.md"
+  run bash "$SCRIPT" update --claude-dir "$CLAUDE_DIR"
+  [ "$status" -eq 0 ]
+  [ -L "$CLAUDE_DIR/agents/ccxp-agent.md" ]
+  cmp -s "$(ASSET_FILE)" "$BATS_TEST_TMPDIR/mine.md"
 }

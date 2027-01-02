@@ -22,7 +22,7 @@ setup() {
   STUB_BIN="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$STUB_BIN"
   local tool src
-  for tool in bash sh cat printf env rm rmdir mkdir dirname basename head wc cut mktemp mv chmod cp cmp grep sleep kill shasum sha256sum perl tr sed find touch ls; do
+  for tool in bash sh cat printf env rm rmdir mkdir dirname basename head wc cut mktemp mv chmod cp cmp grep sleep kill shasum sha256sum perl tr sed find touch ls date readlink tail; do
     src="$(command -v "$tool" 2>/dev/null || true)"
     [ -n "$src" ] && ln -sf "$src" "$STUB_BIN/$tool"
   done
@@ -32,6 +32,14 @@ setup() {
 }
 
 _load() { source "$SCRIPT"; }
+
+_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+
+# Make $REPO a git work tree the script can ask about ignored files.
+_git_stub_repo() {
+  ln -sf "$(command -v git)" "$STUB_BIN/git"
+  git init -q "$REPO"
+}
 
 # A fake `op` that records its args to a file instead of touching 1Password.
 _stub_op() {
@@ -125,12 +133,102 @@ EOF
   [[ "$output" == "unchanged: $REPO/.envrc" ]]
 }
 
-@test "pes-write-envrc overwrites a differing .envrc" {
-  echo "some other content" >"$REPO/.envrc"
+@test "pes-write-envrc leaves a hand-written .envrc unchanged and says so (T20261230-172672)" {
+  echo "export MINE=1" >"$REPO/.envrc"
+  run env PATH="$STUB_BIN" bash -c "source '$SCRIPT'; pes-write-envrc '$REPO'"
+  [ "$status" -eq 10 ]
+  [[ "$output" == "kept: $REPO/.envrc was not written by /env setup"* ]]
+  [ "$(cat "$REPO/.envrc")" = "export MINE=1" ]
+}
+
+@test "pes-write-envrc copies an edited generated .envrc (mode 600, git-ignored) before replacing it" {
+  _git_stub_repo
+  env PATH="$STUB_BIN" bash -c "source '$SCRIPT'; pes-envrc-content" >"$REPO/.envrc"
+  echo "export MINE=1" >>"$REPO/.envrc"
   run env PATH="$STUB_BIN" bash -c "source '$SCRIPT'; pes-write-envrc '$REPO'"
   [ "$status" -eq 0 ]
-  [[ "$output" == "wrote: $REPO/.envrc" ]]
-  ! grep -q "some other content" "$REPO/.envrc"
+  local copy
+  copy="$(ls "$REPO"/.envrc.bak-*)"
+  [[ "$output" == *"copy: $copy"* ]]
+  grep -q "export MINE=1" "$copy"
+  [ "$(_mode "$copy")" = "600" ]
+  git -C "$REPO" check-ignore -q "${copy##*/}"
+  ! grep -q "export MINE=1" "$REPO/.envrc"
+}
+
+@test "setup neither rewrites nor approves a hand-written .envrc" {
+  echo "FOO=op://vault/item/field" >"$REPO/.env.tpl"
+  echo "export MINE=1" >"$REPO/.envrc"
+  _stub_op
+  _stub_direnv
+  run env PATH="$STUB_BIN" OP_CALLS="$BATS_TEST_TMPDIR/op_calls" DIRENV_CALLS="$BATS_TEST_TMPDIR/direnv_calls" \
+    bash -c "source '$SCRIPT'; 1password-env-setup '$REPO'"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$REPO/.envrc")" = "export MINE=1" ]
+  [ -f "$REPO/.env" ]
+  [ ! -f "$BATS_TEST_TMPDIR/direnv_calls" ]
+}
+
+@test "pes-install-helper keeps a copy of a refresh-env that differs" {
+  printf '#!/bin/sh\necho mine\n' >"$REPO/refresh-env"
+  run env PATH="$STUB_BIN" bash -c "source '$SCRIPT'; pes-install-helper '$REPO'"
+  [ "$status" -eq 0 ]
+  local copy
+  copy="$(ls "$REPO"/refresh-env.bak-*)"
+  [[ "$output" == *"copy: $copy"* ]]
+  grep -q "echo mine" "$copy"
+}
+
+@test "refresh-env keeps a hand-edited .env in a copy before replacing it" {
+  _re_setup
+  _git_stub_repo
+  _run_re "'$REPO'"
+  echo "FOO=fake-hand-value" >"$REPO/.env"
+  _run_re "'$REPO'"
+  [ "$status" -eq 0 ]
+  local copy
+  copy="$(ls "$REPO"/.env.bak-*)"
+  [[ "$output" == *"$copy"* ]]
+  [ "$(cat "$copy")" = "FOO=fake-hand-value" ]
+  [ "$(_mode "$copy")" = "600" ]
+  git -C "$REPO" check-ignore -q "${copy##*/}"
+}
+
+@test "refresh-env leaves .env as it is when no copy of it can be kept" {
+  _re_setup
+  _git_stub_repo
+  mv "$REPO/.git/info/exclude" "$REPO/.git/info/exclude.aside" 2>/dev/null || mkdir -p "$REPO/.git/info"
+  mkdir "$REPO/.git/info/exclude"   # nothing can be appended to it
+  echo "FOO=fake-hand-value" >"$REPO/.env"
+  _run_re "'$REPO'"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"was not replaced"* ]]
+  [ "$(cat "$REPO/.env")" = "FOO=fake-hand-value" ]
+  [ -z "$(find "$REPO" -name '.env.bak-*')" ]
+  _no_temp_files
+}
+
+@test "refresh-env ignores its copy also where an earlier ! pattern asks for the name" {
+  _re_setup
+  _git_stub_repo
+  printf '.env*\n!.env.*\n' >"$REPO/.gitignore"
+  echo "FOO=fake-hand-value" >"$REPO/.env"
+  _run_re "'$REPO'"
+  [ "$status" -eq 0 ]
+  local copy
+  copy="$(ls "$REPO"/.env.bak-*)"
+  git -C "$REPO" check-ignore -q "${copy##*/}"
+}
+
+@test "refresh-env makes no copy when it replaces its own output" {
+  _re_setup
+  _run_re "'$REPO'"
+  echo "BAR=op://vault/item/other" >>"$REPO/.env.tpl"
+  echo "older output" >"$REPO/.env"
+  bash -c "source '$REFRESH'; re-sha256 '$REPO/.env'" >"$REPO/.env.sha256"
+  _run_re "'$REPO'"
+  [ "$status" -eq 0 ]
+  [ -z "$(find "$REPO" -name '.env.bak-*')" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -1180,6 +1278,66 @@ _term_during_mkdir_then_rerun() {
   [ ! -e "$REPO/.env.err.OLD123" ]
   [ -e "$REPO/.env.tmp.NEW123" ]
   [ -e "$REPO/.env.tmp.keepme-not-mktemp-shape" ]
+}
+
+# a git repo for the whole flow: a fake op, no direnv
+_git_setup() {
+  git init -q "$REPO"
+  echo "FOO=op://vault/item/field" >"$REPO/.env.tpl"
+  _stub_op
+  ln -sf "$(command -v git)" "$STUB_BIN/git"
+}
+
+_full_setup() {
+  run env PATH="$STUB_BIN" OP_CALLS="$BATS_TEST_TMPDIR/op_calls" bash "$SCRIPT" "$REPO"
+}
+
+@test "setup: .env and its state files are git-ignored before .env is written (T20261230-407320)" {
+  _git_setup
+  printf 'node_modules' >"$REPO/.gitignore"
+  _full_setup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ -f "$REPO/.env" ]
+  : >"$REPO/.env.tmp.abc123"
+  for f in .env .env.sha256 .env.tpl.sha256 .env.tmp.abc123; do
+    git -C "$REPO" check-ignore -q "$f" || { echo "not ignored: $f"; return 1; }
+  done
+  ! git -C "$REPO" check-ignore -q .env.tpl
+  grep -qx node_modules "$REPO/.gitignore"
+  cp "$REPO/.gitignore" "$BATS_TEST_TMPDIR/first"
+  _full_setup
+  cmp "$REPO/.gitignore" "$BATS_TEST_TMPDIR/first"
+}
+
+@test "setup: a repo that ignores them already keeps its .gitignore (T20261230-407320)" {
+  _git_setup
+  printf '.env*\n!.env.tpl\n' >"$REPO/.gitignore"
+  _full_setup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "$REPO/.gitignore")" = "$(printf '.env*\n!.env.tpl')" ]
+}
+
+@test "setup: committed hash files stop nothing and no line is added twice (T20261230-407320)" {
+  _git_setup
+  echo x >"$REPO/.env.sha256"; echo x >"$REPO/.env.tpl.sha256"
+  git -C "$REPO" add -f .env.sha256 .env.tpl.sha256
+  _full_setup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  cp "$REPO/.gitignore" "$BATS_TEST_TMPDIR/first"
+  _full_setup
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  cmp "$REPO/.gitignore" "$BATS_TEST_TMPDIR/first"
+}
+
+@test "setup: a tracked .env gets no secrets written into it (T20261230-407320)" {
+  _git_setup
+  echo "FOO=example" >"$REPO/.env"
+  git -C "$REPO" add -f .env
+  _full_setup
+  [ "$status" -ne 0 ] || { echo "$output"; return 1; }
+  [ "$(cat "$REPO/.env")" = "FOO=example" ]
+  [[ "$output" == *"git rm --cached .env"* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/op_calls" ]
 }
 
 @test "refresh-env --check does not sweep (read-only)" {

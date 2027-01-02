@@ -70,6 +70,7 @@ export const LEGEND: readonly LegendGroup[] = [
       e('$', 'projected runout time at your current rate (cell 10 = no runout before the reset, or one in its last half cell); fill reaching it means running out', '████░░░$░░'),
       e('mode 🟢 G|🟡 A|🔴 R', 'throttling mode cell of the main row, the worse of DAY and WEEK: G no cap, A 1 job at a time, R no new jobs', '│ mode 🟡 A │'),
       e('↻', 'resets at', '↻22:59'),
+      e('--', 'no reading of the window (it rolled over, or Claude did not report it): unknown, not 0%', 'DAY --'),
     ],
   },
   {
@@ -121,7 +122,6 @@ export const LEGEND: readonly LegendGroup[] = [
       e('▶', 'details row: the first local job running now (+n = more)', '▶ r9 find handler 3m +1'),
       e('⏳', 'details row: local jobs waiting their turn, and the first of them', '⏳ 2 r10 read files'),
       e('%', "details row: the share of today's jobs done locally, by jobs not tokens (local jobs done, against those plus Claude jobs started; a failed local job and a queued Claude job do not count)", 'local 40%'),
-      e('why', "details row: why today's Claude jobs went there, as jobs per cause of the fixed list (local-lane.md)", 'why class 3, lane-busy 1'),
       e('✓', 'details row: local jobs done today', '✓ 9'),
       e('✗', 'details row: local jobs failed today (only above 0)', '✗ 1'),
     ],

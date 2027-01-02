@@ -13,6 +13,39 @@
 load test_helper
 setup() {
   source "$REPO_ROOT/_session/_lib.sh"
+  unset SESSION_TOKEN PROJECT_PAT # the fallback they open would reach the real gh
+}
+
+@test "a PR that cannot be read is a failed lookup, not a PR without a task (T20261230-204727)" {
+  _session_gh() { return 1; }
+  run session_pr_task_id 234
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+@test "a failed read before a hit fails the lookup: the branch name may be stale (T20261230-204727)" {
+  _session_gh() {
+    case "$*" in
+      *"--json headRefName"*) printf 't20260601-100000-impl' ;;
+      *) return 1 ;;
+    esac
+  }
+  run session_pr_task_id 234
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+@test "a board token that cannot read pull requests falls back to gh's own account (T20261230-204727)" {
+  gh() {
+    [ "${GH_TOKEN:-}" != board-only ] || return 1
+    case "$*" in
+      *"--json headRefName"*) printf 't20260601-100000-impl' ;;
+      *) printf '' ;;
+    esac
+  }
+  PROJECT_PAT=board-only run session_pr_task_id 234
+  [ "$status" -eq 0 ]
+  [ "$output" = "T20260601-100000" ]
 }
 
 @test "body Task: link wins over a stale branch name (T20260718-160579)" {
@@ -83,7 +116,7 @@ setup() {
 }
 
 @test "a bare T<id> mentioned as DATA in a commit subject does not false-positive via signal 3 (T20260925-332662)" {
-  # The exact shape that caused the false positive: /task top's own commit message
+  # The exact shape that caused the false positive: /task queue's own commit message
   # names the task being reordered as data, not "this PR implements that
   # task" — e.g. "docs(queue): move T<id> to the top". A bare substring must
   # NOT resolve via signal 3.

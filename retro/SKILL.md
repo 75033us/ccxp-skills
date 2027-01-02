@@ -21,7 +21,11 @@ Improve the engineering process and product quality over time through structured
 
 ## Configuration
 
-Optional env vars (no adopting-team default baked in — read `~/.claude/.env` before running this skill; see README Prerequisites). Every one degrades gracefully when unset, including in an unattended cron run — never block the retro:
+Optional env vars (no adopting-team default baked in; see README Prerequisites).
+
+Ask for each by name: `bash <skills-root>/ccxp/scripts/ritual-job.sh setting <NAME>` prints it (the environment, then the `.env` files), exit 3 when unset. Never open or print an `.env` file: it holds tokens and webhooks.
+
+Every one degrades gracefully when unset, including in an unattended cron run — never block the retro:
 
 - `CCXP_SLACK_CHANNEL` — the shared daily-ccxp Slack channel (e.g. `#claude-notification`); Phase 6's summary posts here. `RETRO_SLACK_CHANNEL`, if set, is an optional override that wins. If neither is set: in an interactive session, ask the user which channel to use; in an unattended run, skip Phase 6 and report "no CCXP_SLACK_CHANNEL configured" instead of the summary.
 - `METRICS_OWNER` — the org/owner whose repos' `dev/quality/metrics.jsonl` Phase 4d reads. If unset, skip Phase 4d Step 1 entirely and report "no scoreboard reachable" the same way an unreachable individual repo already does.
@@ -49,7 +53,7 @@ Collect the rest over `START`..`END`. Do all reads in parallel:
 4. **Open PRs**: `.prs.open` and `.prs.stale_open` (created more than 3 days ago) — the Stale PRs row in Phase 3.
 5. **Current TODO backlog**: `.backlog.todo` and `.backlog.parking` — backlog health; `.tasks_completed` counts task-ID `dev/JOURNAL/` files dated in the window.
 6. **CI failures**: `.ci` — `total`, `green`, `pass_rate_pct`, `top_failing` (top 3 by failure count, for the Top failing workflows row). The fetch uses an explicit `--created` filter and gh's 1000-run API cap; when a query hits the cap, `metrics.sh` auto-bisects the window into disjoint halves and merges them (`.ci.fetches` is the call count, 1 on a normal week), so no manual splitting. If `.ci.truncated` is still `true`, a window too small to split (or the call budget) was capped and runs were dropped: state that gap explicitly in the retro, never report the rate as complete (no silent caps; the undercount recurred 3 retros before this).
-7. **Slack escalations**: `bash <skills-root>/_threads/threads.sh list` — what needed human intervention (counts: `.escalations`). **This is one clone's view, never the week's total**: `drive-threads.json` is gitignored, per-clone state by design (a shared file would race between concurrent sessions), so escalations posted from other clones, concurrent autopilot slots, or as plain channel messages are not in it. Treat the count as a floor and cross-check live Slack (`$DRIVE_ESCALATION_CHANNEL_ID` / the escalation channel) for the window before reporting a number; state both in the retro.
+7. **Slack escalations**: `bash <skills-root>/_threads/threads.sh list` — what needed human intervention (counts: `.escalations`). **This is one clone's view, never the week's total**: `drive-threads.json` is gitignored, per-clone state by design (a shared file would race between concurrent sessions), so escalations posted from other clones, concurrent autopilot slots, or as plain channel messages are not in it. Treat the count as a floor and cross-check live Slack (the escalation channel, `ritual-job.sh setting DRIVE_ESCALATION_CHANNEL_ID`) for the window before reporting a number; state both in the retro.
 8. **Previous retro**: Read `PRIOR_RETRO` — check if prior action items were addressed, and extract the `CI pass rate` cell (e.g. `76% (...)`) so Phase 3 can report the delta vs this retro.
 9. **This week's IPM commit**: Read `IPM_FILE` (`dev/JOURNAL/<THIS_MONDAY>-ipm-weekly.md`) — the focus list to grade. If it is empty/missing (no IPM ran this Monday — holiday, off day, or pre-rollout), note "No IPM commit this week" and skip Phase 2's focus grading + Phase 3's focus rows.
 10. **Closures in the window**: list the `dev/JOURNAL/` task closures dated in the window (`T<id>` plus title). Phase 2 diffs them against `IPM_FILE`'s list to find work delivered but not planned. No earlier IPM files are read: there is no bump counter.
@@ -134,7 +138,7 @@ Include a **Memory Review** section in the retro report (Phase 5) summarizing:
 1. **List due chores**:
 
    ```bash
-   bash <skills-root>/retro/scripts/chore-review.sh list-due --repo-root . --today "$(date -u +%F)"
+   bash <skills-root>/retro/scripts/chore-review.sh list-due --repo-root . --today "$(date +%F)"
    ```
 
    Prints one `T<id>\t<goal>\t<started>` line per chore that is due: its Outcome column is
@@ -249,7 +253,8 @@ Things that are working adequately — not broken, not exceptional. Acknowledgin
 
    ```bash
    git commit -m "docs(tasks): batch journal-move for $(date +%F) (Friday sweep)"
-   git push -u origin "retro/$(date +%F)-journal-sweep"
+   bash <skills-root>/gcpr/scripts/gcpr-prep.sh prepush --base main &&   # non-zero: no push, no PR
+   git push -u origin "retro/$(date +%F)-journal-sweep" &&
    gh pr create --title "docs(tasks): batch journal-move $(date +%F)" \
      --body "Friday retro journal sweep — moves N Done task(s): LIST"
    ```
@@ -343,7 +348,7 @@ For each "needs improvement" finding, create a concrete, actionable task:
    - Description: include the concrete action, clear definition of done, and any relevant context
 3. In the Description bullet, tag **process improvements** with `Category: process`
 4. In the Description bullet, tag **quality improvements** with `Category: quality`
-5. After writing each file, stamp its `scheduled:` into the **current** iteration so the action item lands on the board's Iterations view, not just the backlog: `bash <skills-root>/_ipm/stamp-scheduled.sh dev/TODO/<id>-<slug>.md current` (token-free: committed IPM → Project API → next-Monday fallback; update-forward-only).
+5. After writing each file, stamp its `scheduled:` into the **current** iteration so the action item lands on the board's Iterations view, not just the backlog: `bash <skills-root>/_ipm/stamp-scheduled.sh dev/TODO/<id>-<slug>.md current` (token-free: committed IPM → Project API → next-Monday fallback; update-forward-only). Add its queue row in the same commit: `bash <skills-root>/_queue/queue-op.sh stage <id>`.
 6. Do NOT create tasks for "what's fine" or "what went well" — those are informational
 
 ### Phase 4c: Skill quality review
@@ -396,10 +401,10 @@ gh api \
 - **Held the bar** (no regressed metric) → ✓, no action.
 - **Regressed** → list the task, the metric(s), and the delta. The strong default is to hold; a regression whose cause is **not** recorded (in the task's JOURNAL close note / PR) is flagged **"unexplained"**.
 
-**Step 4 — remediation chores via `/task stage`.** Each **unresolved** regression (regressed *and* either unexplained, or explained but not yet restored) gets a chore — `/task stage` takes an existing `T<id>`, so it is a two-step:
+**Step 4 — remediation chores via `/task queue`.** Each **unresolved** regression (regressed *and* either unexplained, or explained but not yet restored) gets a chore — `/task queue` takes an existing `T<id>`, so it is a two-step:
 
 1. **Create** the chore in the hub via Phase 4's task-creation steps — `Category: quality`, Source `Retro YYYY-MM-DD`, title `quality: restore <metric> on <repo> (regressed in T<id>, Δ<delta>)`.
-2. **Stage** it for the next IPM candidate pool (non-urgent, observe-first — no queue-jump): `/task stage T<new-id> "restore <metric> regressed in T<id>"`.
+2. **Stage** it for the next IPM candidate pool (non-urgent, observe-first — no queue-jump): `/task queue T<new-id> "restore <metric> regressed in T<id>"`.
 
 Idempotent — skip if an open chore for that same `<metric> on <repo>` regression already exists in `dev/TODO/`.
 

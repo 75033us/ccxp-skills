@@ -54,10 +54,18 @@
 #                                    "acquired"        (was free, now mine)
 #                                    "mine"            (already mine; idempotent)
 #                                    "claimed:<by>"    (held by another; exit 3)
-#                                    "taken-over:<by>" (--force only: held by another,
-#                                                       taken anyway; exit 0; loud stderr
-#                                                       warning; <by> recorded in the
-#                                                       task's claimed_takeover_from)
+#                                    "taken-over:<by>" (held by another and taken; exit 0;
+#                                                       <by> recorded in the task's
+#                                                       claimed_takeover_from)
+#                                  Another's claim is taken in two cases only: `reclaimable`
+#                                  (the verb below, same function, default windows) says
+#                                  "reclaimable" at that moment (T20261230-324379), or
+#                                  --force (loud stderr warning). Both are decided again
+#                                  inside the per-file write lock; a holder that changed
+#                                  while acquire ran is refused unless --force. A person's
+#                                  name as holder is never taken without --force.
+#                                  A task file in another repo than the current directory is
+#                                  never judged stale from here: run acquire from that repo.
 #                                  --force is MANUAL-ONLY (owner words required); no skill
 #                                  script passes it. Unknown flag: exit 64.
 #                                  LOCAL-ONLY: acquire edits the working-tree file and
@@ -67,6 +75,14 @@
 #                                    reads the claim on `main` via the API; branch on the
 #                                    stdout token (acquire also uses exit 1)
 #   read    <task-id>            → prints "<status>\t<claimed_by>" (empty if none)
+#   desk                         → the clone's claim desk for /task claim and release: the worktree
+#                                    .claude/worktrees/tclaim-desk, made or reused, its seat taken, then
+#                                    detached at origin/<default>; prints the path. "seat-held:<..>" (exit 4)
+#                                    when another live session holds it, exit 1 with uncommitted work in it:
+#                                    either way nothing in it is moved.
+#   held                         → "<id>\t<status>\t<working tree>" per claim held by any working tree
+#                                    of this clone, its claim desk (.claude/worktrees/tclaim-desk) included,
+#                                    read on origin/<default> (else the files here); no output when none
 #   release <task-id> [status]   → clear claimed_by (and claimed_role, claimed_session), set status (default Open). Prints "released"
 #   release-others [except-id]   → release-on-pickup: clear EVERY task held by this
 #                                    identity EXCEPT the optional <except-id> (the
@@ -83,7 +99,7 @@
 #                                    read as a sibling of `release`.
 #   pr-owner <pr-number>         → derive PR ownership from its task's claimed_by.
 #                                    Prints "mine" | "free" | "new" (T20260918-404944:
-#                                    a same-repo PR, e.g. /task stage, introduces the task
+#                                    a same-repo PR, e.g. /task queue, introduces the task
 #                                    file itself — unclaimed, not yet on `main`; claim
 #                                    procedure differs from "free", see address-pr
 #                                    SKILL.md §1.6) | "owned:<by>" | "untracked" (PR
@@ -220,6 +236,7 @@ _tc_fm_set() {
   [ -w "$file" ] || { _session_log "task_claim: not writable: $file"; return 1; }
   if [ -n "$value" ]; then line="$field: $value"; else line="$field:"; fi
   tmp="$(mktemp "${file}.tc.XXXXXX")" || return 1
+  cp -p "$file" "$tmp" || { rm -f "$tmp"; return 1; }   # mktemp's 600 must not become the task file's mode
   # repl travels via ENVIRON, not -v: awk -v interprets backslash escapes, which
   # would mangle a value such as a hand-assigned claimant containing "\\".
   TC_REPL="$line" awk -v f="$field" '
@@ -828,12 +845,28 @@ _tc_unlock() {
   _session_log "task_claim: lock state $(clone_lock_state "$key"); add --force to remove it"
 }
 
+# The lock file of one task file's claim writes: in the git directory (never in dev/TODO, where
+# `git add` would pick it up), else in the temp directory.
+_tc_claim_lock_path() { # <task-file>
+  local file="$1" dir
+  dir="$(git -C "$(dirname "$file")" rev-parse --absolute-git-dir 2>/dev/null)" || dir="${TMPDIR:-/tmp}"
+  printf '%s/ccxp-claim-%s.lock' "$dir" "$(printf '%s' "$file" | cksum | awk '{ print $1 }')"
+}
+
+# `reclaimable` reads commits, PRs and runs from the current repo: its answer says nothing about a task
+# file that lives in another one.
+_tc_judgeable_here() { # <task-file>
+  local theirs
+  theirs="$(git -C "$(dirname "$1")" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  [ "$theirs" = "$(git rev-parse --show-toplevel 2>/dev/null)" ]
+}
+
 _tc_acquire_inner() {
   # acquire <task-id> [--force]. --force (T20261109-745828) is a MANUAL override
   # the owner asked for: take the task even when another claimant holds it, live
   # or not. It is never implied and no skill script passes it
   # (tests/task_claim.bats pins that). Free or already-mine tasks ignore it.
-  local id="${1:-}" force=0 file cur mine decision
+  local id="${1:-}" force=0 file cur mine lock rc
   case "$id" in
     ""|-*) _session_log "usage: task_claim.sh acquire <task-id> [--force] (the task id comes first)"; return 64 ;;
   esac
@@ -848,6 +881,18 @@ _tc_acquire_inner() {
   cur="$(_tc_fm_get "$file" claimed_by)"
   mine="$(_tc_claimant_id)" || { _session_log "task_claim: cannot resolve claimant id — refusing to claim $id"; return 1; }
   _tc_take_seat "$mine" || return $?
+  # read, judge and write under the file's lock, so the judgment holds for what is overwritten
+  lock="$(_tc_claim_lock_path "$file")"
+  lock_acquire "$lock" 300 300 0.2 || { _session_log "task_claim: another session is writing the claim on $id (lock $lock); try again"; printf 'claimed:%s\n' "$(_tc_fm_get "$file" claimed_by)"; return 3; }
+  rc=0; _tc_acquire_locked "$id" "$file" "$cur" "$mine" "$force" || rc=$?
+  lock_release "$lock"
+  return "$rc"
+}
+
+_tc_acquire_locked() {
+  # <id> <file> <holder as first read> <my claimant id> <force>: the decision and the write
+  local id="$1" file="$2" seen="$3" mine="$4" force="$5" cur decision verdict
+  cur="$(_tc_fm_get "$file" claimed_by)"
   decision="$(_tc_decide "$cur" "$mine")"
   if [ "$decision" = "other" ] && _tc_is_legacy_self_claim "$cur" "$(claimant_clone_path)"; then
     # Our own pre-migration claim: re-stamp in place, keep status untouched.
@@ -869,10 +914,19 @@ _tc_acquire_inner() {
       _tc_stamp_session "$file" || return 1   # a resumed or restarted session in this clone has a new id
       _tc_warn_local_only "$id"; printf 'mine\n'; return 0 ;;
     other)
-      [ "$force" = 1 ] || { printf 'claimed:%s\n' "$cur"; return 3; }
-      # Forced takeover. Still edits the SAME claimed_by: line, so a concurrent
+      # Taken without --force only when `reclaimable` says so now; a holder that changed while
+      # we ran is somebody who just claimed, never judged stale here.
+      if [ "$force" != 1 ]; then
+        [ "$cur" = "$seen" ] || { printf 'claimed:%s\n' "$cur"; return 3; }
+        _tc_judgeable_here "$file" || { _session_log "task_claim: $id is held by '$cur' and its task file is in another repo than this directory: run acquire from that repo"; printf 'claimed:%s\n' "$cur"; return 3; }
+        verdict="$(_tc_reclaimable "$id")" || verdict=live
+        [ "$verdict" = reclaimable ] || { printf 'claimed:%s\n' "$cur"; return 3; }
+        _session_log "task_claim: taking over $id from '$cur', whose claim is reclaimable. Suggested claim commit message: docs(claim): claim $id (reclaimed from $cur)"
+      else
+        _session_log "task_claim: WARNING: FORCED TAKEOVER of $id — it was held by '$cur' (live or not); that claimant is displaced. Manual override only. Suggested claim commit message: docs(claim): claim $id (FORCED takeover from $cur)"
+      fi
+      # A takeover still edits the SAME claimed_by: line, so a concurrent
       # claim collides at merge and the race rule applies unchanged.
-      _session_log "task_claim: WARNING: FORCED TAKEOVER of $id — it was held by '$cur' (live or not); that claimant is displaced. Manual override only. Suggested claim commit message: docs(claim): claim $id (FORCED takeover from $cur)"
       _tc_fm_set "$file" claimed_by "$mine" || return 1
       _tc_fm_set_runtime "$file" claimed_role "$(_tc_claimed_role)" || return 1
       _tc_fm_set_runtime "$file" claimed_takeover_from "$cur" || return 1
@@ -898,9 +952,56 @@ _tc_read() {
   printf '%s\t%s\n' "$(_tc_fm_get "$file" status)" "$(_tc_fm_get "$file" claimed_by)"
 }
 
+_tc_held() {
+  # Every working tree is its own claimant (one worktree per task), so "what this clone holds" is the
+  # claims of all of them; the claim desk counts even after its worktree was removed (T20261230-160769).
+  local root base tree id trees ids="" f by name text
+  root="$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')"
+  [ -n "$root" ] || { _session_log "task_claim: held: not a git repository"; return 2; }
+  trees="$(git worktree list --porcelain | sed -n 's/^worktree //p'; printf '%s\n' "$root/.claude/worktrees/tclaim-desk")"
+  while IFS= read -r tree; do
+    id="$(claimant_id "$tree")" || return 1
+    ids="$ids$id"$'\t'"$tree"$'\n'
+  done < <(printf '%s\n' "$trees" | awk '!seen[$0]++')
+  git fetch -q origin 2>/dev/null || true
+  base="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+  git rev-parse -q --verify "$base" >/dev/null 2>&1 || base=""
+  if [ -n "$base" ]; then
+    trees="$(git ls-tree --full-tree -r --name-only "$base" -- dev/TODO dev/PARKING)"
+  else
+    trees="$(cd "$(git rev-parse --show-toplevel)" && ls dev/TODO/*.md dev/PARKING/*.md 2>/dev/null)"
+  fi
+  while IFS= read -r f; do
+    name="${f##*/}"
+    [[ "$name" =~ ^(T[0-9]+-[0-9]+|T[0-9]+)[-.] ]] || continue
+    name="${BASH_REMATCH[1]}"
+    if [ -n "$base" ]; then text="$(git show "$base:$f" 2>/dev/null)"; else text="$(cat "$(git rev-parse --show-toplevel)/$f")"; fi
+    by="$(awk 'NR==1 && $0=="---" {m=1; next} m && $0=="---" {exit} m && index($0,"claimed_by:")==1 {sub(/^claimed_by:[ \t]*/,""); sub(/[ \t\r]+$/,""); print; exit}' <<<"$text")"
+    [ -n "$by" ] || continue
+    tree="$(awk -F'\t' -v id="$by" '$1==id {print $2; exit}' <<<"$ids")"
+    [ -n "$tree" ] || continue
+    printf '%s\t%s\t%s\n' "$name" "$(awk 'NR==1 && $0=="---" {m=1; next} m && $0=="---" {exit} m && index($0,"status:")==1 {sub(/^status:[ \t]*/,""); sub(/[ \t\r]+$/,""); print; exit}' <<<"$text")" "$tree"
+  done <<<"$trees"
+}
+
+_tc_desk() {
+  # One desk per clone: the same path, so the same claimant, on every run (T20261230-160769).
+  local work mine def rc=0
+  work="$(bash "$_TC_DIR/../_worktree/self-isolate.sh" acquire claim desk)" || return 1
+  mine="$(cd "$work" && _tc_claimant_id)" || return 1
+  ( cd "$work" && _tc_take_seat "$mine" ) || return $?
+  [ -z "$(git -C "$work" status --porcelain --untracked-files=no)" ] \
+    || { _session_log "task_claim: desk: uncommitted work in $work: commit or restore it there first"; return 1; }
+  git -C "$work" fetch -q origin || { _session_log "task_claim: desk: fetch failed"; return 1; }
+  def="$(git -C "$work" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+  git -C "$work" checkout -q --detach "$def" || { rc=1; _session_log "task_claim: desk: cannot move $work to $def"; }
+  [ "$rc" -eq 0 ] || return "$rc"
+  printf '%s\n' "$work"
+}
+
 _tc_release() {
   local id="$1" final="${2:-Open}" file
-  file="$(_tc_find_file "$id")" || { _session_log "task_claim: no task file for $id"; return 2; }
+  file="$(_tc_find_file_anydir "$id")" || { _session_log "task_claim: no task file for $id"; return 2; }
   _tc_fm_set "$file" claimed_by "" || return 1
   _tc_fm_set "$file" claimed_role "" || return 1   # same clear-on-close contract as claimed_by
   _tc_clear_session "$file" || return 1
@@ -1234,7 +1335,7 @@ _tc_fetch_fm_field() {
 _tc_resolve_task_location_head() {
   # $1 pr  $2 task-id → echo "<owner/repo>\t<path>\t<head-sha>" for a task
   # file that exists on THIS PR's own head ref but is absent from `main` —
-  # the /task stage "commit queue.md + the new task file in the same PR" case
+  # the /task queue "commit queue.md + the new task file in the same PR" case
   # (T20260918-404944): the file legitimately doesn't exist on `main` yet at
   # the moment `/pr address` is asked to drive the very PR that will put it
   # there. Same-repo only — a cross-repo PR's `Task:` body link (when it
@@ -1380,7 +1481,10 @@ _tc_pr_own_on_closed_task() {
   jd="$(_tc_journal_dir)"
   names="$(_session_gh api "/repos/$repo/contents/$jd?ref=main" --jq '.[].name' 2>/dev/null)" || return 1
   printf '%s\n' "$names" | grep -qE -- "-${id}(-.*)?\.md$" || return 1
-  me="$(_session_gh api user --jq .login 2>/dev/null)" || return 1
+  # who acts is gh's own login, not the board token's; a runner's token may not ask, then the old answer
+  me=""
+  [ -z "${SESSION_TOKEN:-}${PROJECT_PAT:-}" ] || me="$(gh api user --jq .login 2>/dev/null)" || me=""
+  [ -n "$me" ] || me="$(_session_gh api user --jq .login 2>/dev/null)" || return 1
   author="$(_session_gh pr view "$pr" --json author --jq '.author.login' 2>/dev/null)" || return 1
   [ -n "$me" ] && [ -n "$author" ] && [ "$me" = "$author" ]
 }
@@ -1406,13 +1510,13 @@ _tc_pr_owner() {
   # returns "unknown" so the caller defers, never silently proceeds on a PR it
   # cannot prove is free.
   #
-  # "new" (T20260918-404944): a same-repo PR (e.g. `/task stage`) that introduces
+  # "new" (T20260918-404944): a same-repo PR (e.g. `/task queue`) that introduces
   # the task file itself, unclaimed — the file legitimately doesn't exist on
   # `main` yet. Distinct from "free" because its claim procedure differs (see
   # pr/verbs/address.md §1.6) — "free"'s claim-on-a-branch-off-main procedure
   # can't see a file that only exists on this PR's own branch.
   local pr="$1" id loc repo path claimed_by mine decision ref="main" via_head=0
-  id="$(session_pr_task_id "$pr")"
+  id="$(session_pr_task_id "$pr")" || { printf 'unknown\n'; return 0; }
   [ -n "$id" ] || { printf 'untracked\n'; return 0; }
   if ! loc="$(_tc_resolve_task_location "$pr" "$id")"; then
     # Not on `main` yet. Only fall back to the same-repo head-ref search when
@@ -1665,6 +1769,8 @@ _tc_main() {
   case "$verb" in
     acquire)        _tc_acquire "$@" ;;
     read)           _tc_read "$@" ;;
+    held)           _tc_held ;;
+    desk)           _tc_desk ;;
     release)        _tc_release "$@" ;;
     release-others) _tc_release_others "$@" ;;
     release-mine)   _tc_release_others "$@" ;;  # deprecated alias, T20260720-113930
@@ -1679,7 +1785,7 @@ _tc_main() {
     claimant-id)    _tc_claimant_id; printf '\n'; claimant_cache_record "$(_tc_claimant_id 2>/dev/null)" >/dev/null 2>&1 || true ;;
     whois)          claimant_cache_whois "$@" ;;
     claimants)      if [ "${1:-}" = "--prune" ]; then claimant_cache_prune; else claimant_cache_list; fi ;;
-    *) _session_log "usage: task_claim.sh <acquire [--force]|read|release|release-others|pr-owner|pr-head-claim|pr-parked-docs|host-state|is-doc-path|verify-landed|reclaimable|unlock|claimant-id|whois|claimants> [task-id|pr-number] [args]"; return 64 ;;
+    *) _session_log "usage: task_claim.sh <acquire [--force]|read|release|release-others|held|desk|pr-owner|pr-head-claim|pr-parked-docs|host-state|is-doc-path|verify-landed|reclaimable|unlock|claimant-id|whois|claimants> [task-id|pr-number] [args]"; return 64 ;;
   esac
 }
 

@@ -36,13 +36,27 @@
 
 set -uo pipefail
 
-# shellcheck source=/dev/null
-[ -r "$(dirname "${BASH_SOURCE[0]}")/profile-dir.sh" ] && . "$(dirname "${BASH_SOURCE[0]}")/profile-dir.sh"
-
-# Path to the frontmatter linter (override via LINT_TASKS_PY for tests /
-# non-default checkouts — e.g. CI, where <profile>/skills does not exist).
+# Path to the frontmatter linter: the one next to this script, so that it is found in an installed
+# plugin as in a checkout (override via LINT_TASKS_PY).
 _lint_frozen_lint_tasks_py() {
-  printf '%s\n' "${LINT_TASKS_PY:-${CCXP_PROFILE_DIR:-}/skills/repo-conventions/scripts/lint_tasks.py}"
+  printf '%s\n' "${LINT_TASKS_PY:-$(dirname "${BASH_SOURCE[0]}")/../repo-conventions/scripts/lint_tasks.py}"
+}
+
+# A claim PR can only be rejected where CI runs the task lint. A git repository whose workflows never
+# do freezes nothing; when the repository cannot be told, the lint decides.
+_lint_frozen_ci_checks() { # <task-file>
+  local re='lint[-_]tasks|repo-conventions/scripts/lint\.sh' dir note repo sha root rc=0
+  dir="$(dirname "$1")"
+  note="$dir/../../.ccxp-snapshot-of"
+  if [ -r "$note" ]; then   # an active-repo snapshot holds only dev/: ask the repo it was taken from
+    IFS= read -r note < "$note"
+    repo="${note% (*}" sha="${note##* }"
+    git -C "$repo" grep -qE "$re" "${sha%)}" -- .github/workflows 2>/dev/null || rc=$?
+    [ "$rc" != 1 ]          # 1 = no match; anything else cannot be told, and the lint decides
+    return
+  fi
+  root="$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  grep -rqsE "$re" "$root/.github/workflows"
 }
 
 # Extract a T<8>-<6> task id from a path or string; empty if none.
@@ -67,20 +81,27 @@ lint_frozen_is_frozen() {
   fi
 
   [ -n "$file" ] && [ -f "$file" ] || return 1     # no file ⇒ claimable (fail-safe)
+  _lint_frozen_ci_checks "$file" || return 1       # no such check in CI ⇒ nothing to reject a claim
   lint="$(_lint_frozen_lint_tasks_py)"
-  [ -f "$lint" ] || return 1                       # no linter ⇒ claimable (fail-safe)
+  if [ ! -f "$lint" ]; then                        # no linter ⇒ claimable (fail-safe), but said
+    echo "lint_frozen: not checked, there is no task linter at $lint" >&2
+    return 1
+  fi
 
   out="$(python3 "$lint" --changed "$file" "$repo_path" 2>/dev/null)" || true
   base="$(basename "$file")"
   # lint_tasks.py prints a per-file verdict line ("✅ <path>" / "❌ <path>") then
   # indented reason lines. Read THIS file's own verdict (the drain-gate-proven
   # approach) so a multi-file lint context can't mis-attribute a verdict.
-  verdict_line="$(printf '%s\n' "$out" | grep -F "$base" | head -1)"
-  [ -n "$verdict_line" ] || return 1               # no verdict ⇒ claimable (fail-safe)
+  # A warning line ("⚠️  <path>: ...") names the file too: only verdict lines count.
+  verdict_line="$(printf '%s\n' "$out" | grep -E '^(✅|❌) ' | grep -F "$base")" || true
   case "$verdict_line" in
     *"❌"*) return 0 ;;                            # ❌ ⇒ frozen
-    *)      return 1 ;;                            # ✅ / anything else ⇒ claimable
+    *"✅"*) return 1 ;;                            # ✅ ⇒ claimable
   esac
+  # no verdict ⇒ claimable (fail-safe), but said
+  echo "lint_frozen: not checked, $lint gave no verdict on $base" >&2
+  return 1
 }
 
 _lint_frozen_usage() {

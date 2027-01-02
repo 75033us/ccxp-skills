@@ -31,7 +31,7 @@ Task: T20261107-228304. Owner decision: use the persona's own periodic wake as t
 - A line `<routine> <key>` from `routine-due.sh claim` means the persona holds that claim: dispatch ONE background job (`isolation: "worktree"`) whose prompt runs `/routine run <routine> --key <key>` through the Skill tool with `CCXP_CRON_MODE=1`; the runner does `done`/`release`.
 - Right after the claim run `bash <plugin-dir>/routine/scripts/run-routine.sh attempts <routine> <key>`: exit 1 means capped, so run `routine-due.sh release <routine> <key>`, start no job and list it under Next.
 - Built-ins are `standup`, `ipm`, `retro`; more come from `dev/.routines.yml` and the profile file.
-- Pre-authorized: the Slack post and docs PRs via `/pr address`, nothing else; more only from the routine's profile `allow:`, quoted in the prompt as `## Authorization`.
+- Pre-authorized: the Slack post and docs PRs via `/pr address`, nothing else; more only from the routine's profile `allow:`, given to `dispatch.sh --authz` (the brief's `## Authorization`).
 - `every:` routines (the `alerts` registration) are never claimed: they are the persona's inline checks.
 
 ## Idempotency and races
@@ -96,7 +96,11 @@ routines:
 - **Routine keys** (all optional but `steps`): `description`, `enabled`, `schedule`, `steps` (`{skill, args}` list; `skill` is a ccxp-skills skill or `<plugin>:<skill>` from another installed plugin, e.g. `acme-skills:biz-cost`, or a repo skill of the repo `check` runs in (`<repo>/.claude/skills/<name>/SKILL.md`, a bare name; a ccxp-skills skill of the same name wins): `check` rejects a malformed name or a plugin missing from `installed_plugins.json`, and does not look inside the plugin; capabilities and `allow:` apply as for any step), `on_failure` (`stop|continue`),
   `report` (`slack|journal|none`), `tz` (IANA name), `also_claims` (a claim also claims the named routine with the same key; `standup` declares `[retro]`),
   `allow` (honored only from the profile file), `scope` (`repo`, the default, or `any` for repo-less routines such as the inbox).
-- **Schedule keys**: `at` or `every` (`5m`, `2h`, `1d`; not both), `days` (`daily`, `weekdays` or a list of `mon`..`sun`), `once_per` (`day` or `week`), `not_before`, `not_after` (all `"HH:MM"`).
+- **Schedule keys**: `at` or `every` (`5m`, `2h`, `1d`; not both), `days` (`daily`, `weekdays` or a list of `mon`..`sun`), `once_per` (`day`, `week` or `quarter`), `not_before`, `not_after` (all `"HH:MM"`), `from` and `usage`.
+  - A `quarter` key is the date of the first listed day of the calendar quarter (January, April, July, October); a missed run catches up on any later listed day of that quarter, with the claims, retries and cap of `week`.
+  - `from: "YYYY-MM-DD"`: not due before that date.
+  - `usage: green`: not due (and never claimed) while `usage-mode.sh` says AMBER or RED; it waits inside its window. No reading counts as GREEN.
+  - An install older than the release with `quarter`, `from` and `usage` drops an entry that uses them, with a warning at each check; its other routines keep working.
   - A `week` key is the date of the earliest listed day in the ISO week (ipm gives Monday, retro gives Friday); a window wrapping Sunday to Monday is rejected.
   - `at` gates only the day the key names; a missed run catches up on later days of the window.
   - `every:` routines are listed as `<routine> every`, never claimed (run inline), and `done <routine> every` rewrites one `<routine>.last` marker.
@@ -109,6 +113,7 @@ routines:
   skill is `/ci check`, T20261116-179192), `alerts` and a `standup` override; `tests/routine_due.bats` lints it and simulates a day.
   - `inbox`: weekdays 07:30, a read-only `/mail triage` summary, then `/mail clean --routine inbox --no-slack` (archive, label, drafts for review; it never sends, replies, forwards or deletes). The clean step needs a profile-file-only `allow: [gmail.label, gmail.archive, gmail.draft]` for the routine; without it the step is `needs-human`. `report: slack` and `--no-slack` give one message.
   - `alerts`: an `every: 5m` registration so `/routine list|show` shows it; the persona's inline "Slack alerts check" does the work unconditionally (disabling the routine does not stop it), and an `every:` routine is never claimed as a job.
+  - `skills-quarterly`: `/check skills` once per quarter, only in GREEN usage mode; it files tasks and mends nothing.
   - `standup`, `ipm`, `retro` stay built in; `today` and `waiting` are the commented examples in `routines.default.yml`.
 - **Make your own routine**: copy a starter block into `dev/.routines.yml` (shared, reviewed) or the profile file (this machine), set `schedule.at` (quoted) and `days`,
   check it with `routine-due.sh check`, preview it with `/routine run <name> --dry-run` (writes nothing, calls no skill), then leave it enabled.

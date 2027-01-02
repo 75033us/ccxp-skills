@@ -39,11 +39,12 @@ _aws() { printf 'AK''IA'; printf 'Q%.0s' $(seq 16); }
   [[ "$output" == *"DIRTY=2"* ]]
 }
 
-@test "assess: dirty on a feature branch is still dirty (no PR lookup)" {
-  git checkout -q -b feat/x; echo x > new.txt
+@test "assess: dirty on a feature branch with no PR is still dirty" {
+  git checkout -q -b feat-x; echo x > new.txt
+  : > "$FX/pr_list_head_feat_x.txt"
   _prep assess
   [[ "$output" == *"STATE=dirty"* ]]
-  refute_calls "$FAKE_GH_LOG" '^pr list'
+  [[ "$output" != *"PR="* ]]
 }
 
 @test "assess: feature branch with no commits ahead -> clean-no-commits, exit 3" {
@@ -60,7 +61,8 @@ _aws() { printf 'AK''IA'; printf 'Q%.0s' $(seq 16); }
   [ "$status" -eq 0 ]
   [[ "$output" == *"STATE=ahead-no-pr"* ]]
   [[ "$output" == *"AHEAD=1"* ]]
-  assert_calls "$FAKE_GH_LOG" '^pr list --head feat-x --state all'
+  assert_calls "$FAKE_GH_LOG" '^pr list --head feat-x --state open'
+  assert_calls "$FAKE_GH_LOG" '^pr list --head feat-x --state merged'
 }
 
 @test "assess: commits ahead and an existing PR -> ahead-pr:<n>" {
@@ -223,6 +225,29 @@ _task() { printf -- '---\nestimation: 1\nstatus: %s\n---\n\n# T20000101-000001: 
   [[ "$output" == *"SECRETS=clean files=2"* ]]
 }
 
+@test "secrets-check: git cannot list the changes or the commits -> blocked, not clean (T20261230-204727)" {
+  git checkout -q -b feat; echo x >a.md; _commit c
+  mkdir -p "$BATS_TEST_TMPDIR/shim"
+  printf '#!/usr/bin/env bash\ncase " $* " in *" $FAIL_GIT "*) exit 128 ;; esac\nexec %q "$@"\n' "$(command -v git)" >"$BATS_TEST_TMPDIR/shim/git"
+  chmod +x "$BATS_TEST_TMPDIR/shim/git"
+  local verb
+  for verb in status rev-list diff-tree; do
+    FAIL_GIT="$verb" PATH="$BATS_TEST_TMPDIR/shim:$PATH" run bash "$PREP" secrets-check --base main
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"SECRETS=blocked"* ]]
+    [[ "$output" != *"SECRETS=clean"* ]]
+  done
+}
+
+@test "secrets-check: bytes that are no UTF-8 do not hide a password (T20261230-204727)" {
+  local loc; loc="$(locale -a | grep -iE -m1 '^(C|en_US)\.utf-?8$')" || skip "no UTF-8 locale"
+  printf 'password: caf\351-pass!word\n' >a.md
+  # the system's own tools first: BSD sed stops at such a byte
+  LC_ALL="$loc" PATH="/usr/bin:/bin:$PATH" _prep secrets-check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"SECRETS=blocked"* ]]
+}
+
 @test "secrets-check: a staged .env is blocked by name" {
   echo "A=1" > .env; git add .env
   _prep secrets-check
@@ -343,6 +368,25 @@ _task() { printf -- '---\nestimation: 1\nstatus: %s\n---\n\n# T20000101-000001: 
   [ "$status" -eq 1 ]
   [[ "$output" == *"BLOCK a.sh ("* ]]
   [[ "$output" == *"github-token"* ]]
+}
+
+@test "a commit on local main that was never pushed is in the range of the checks (T20261230-407320)" {
+  git clone -q --bare . "$BATS_TEST_TMPDIR/origin.git"
+  git remote add origin "$BATS_TEST_TMPDIR/origin.git"
+  git fetch -q origin
+  printf 'T=%s\n' "$(_ghp)" > a.sh; _commit leak
+  _prep assess
+  [[ "$output" == *"STATE=ahead-no-pr"* ]]
+  [[ "$output" == *"AHEAD=1"* ]]
+  _prep secrets-check --base main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"BLOCK a.sh:1 github-token"* ]]
+  git checkout -q -b feat-x
+  printf 'Zorblax\n' > "$BATS_TEST_TMPDIR/names"
+  echo "call Zorblax" > n.md; _commit note
+  SENSITIVE_NAMES_DENYLIST_FILE="$BATS_TEST_TMPDIR/names" _prep sensitivity-check --base main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"HIT n.md:1"* ]]
 }
 
 @test "secrets-check: pgp key blocks, bearer tokens, short passwords with a symbol or digit, config credential files" {
@@ -476,4 +520,162 @@ Task: https://github.com/o/r/blob/main/dev/TODO/T20000101-000001-x.md
     grep -q "gcpr-prep.sh $v" "$REPO_ROOT/pr/verbs/land.md"
     grep -qE "^ +$v\) " "$PREP"
   done
+}
+
+# ---- prepush: the gate before anything is published (T20261231-333234) ------
+
+_glpat() { printf 'gl''pat-Ab12Cd34Ef56Gh78Ij90'; }
+_feature() { git checkout -q -b feat-x; }
+
+@test "prepush: a hand-made commit with a secret blocks, with file and rule, never the value" {
+  _feature; echo "t=$(_ghp)" > conf.sh; _commit add
+  echo ok > conf.sh; _commit remove
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK conf.sh"*"github-token"* && "$output" == *"PREPUSH=blocked"* ]]
+  [[ "$output" != *"$(_ghp)"* ]]
+}
+
+@test "prepush: a secret in a commit message, the PR text or a GitLab token blocks" {
+  _feature; git commit -q --allow-empty -m "tried $(_ghp)"
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"message:1 github-token"* ]]
+  git reset -q --hard main
+  echo "uses $(_glpat)" > "$BATS_TEST_TMPDIR/pr.md"
+  _prep prepush --base main --message-file "$BATS_TEST_TMPDIR/pr.md"
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"gitlab-token"* && "$output" != *"$(_glpat)"* ]]
+}
+
+@test "prepush: a name in a commit or in the PR text blocks" {
+  _feature; echo "met Zorblax" > n.md; _commit note
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"HIT n.md:1"* && "$output" != *Zorblax* ]]
+  git reset -q --hard main
+  echo "for Zorblax" > "$BATS_TEST_TMPDIR/pr.md"
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main --message-file "$BATS_TEST_TMPDIR/pr.md"
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+}
+
+@test "prepush: a check that cannot run blocks (bad base, unreadable text, wrong list path)" {
+  _feature; echo a > a.txt; _commit a
+  _prep prepush --base nope
+  [ "$status" -eq 2 ]
+  _prep prepush --base main --message-file "$BATS_TEST_TMPDIR/absent"
+  [ "$status" -eq 2 ]
+  SENSITIVE_NAMES_DENYLIST_FILE="$BATS_TEST_TMPDIR/absent" _prep prepush --base main
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"PREPUSH=blocked"* ]]
+}
+
+@test "prepush: ordinary work passes: trailers, links, a merge of main, a dirty working file" {
+  _feature
+  printf 'const user = "x"\n# uses $GH_TOKEN from the environment\n' > a.sh
+  git add -A
+  git commit -q -m "fix: token handling" -m "Co-Authored-By: Someone <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01AbCdEfGhIjKlMnOpQrStUv"
+  git checkout -q main; echo "t=$(_ghp)" > old.sh; _commit old-on-main
+  git checkout -q feat-x; git merge -q --no-edit main
+  echo "t=$(_ghp)" > not-committed.sh
+  printf 'fix: token handling\n\nSet `GH_TOKEN` first.\n' > "$BATS_TEST_TMPDIR/pr.md"
+  _prep prepush --base main --message-file "$BATS_TEST_TMPDIR/pr.md"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"PREPUSH=clean"* ]]
+}
+
+@test "prepush: only what the push adds is judged, not what a touched file already held" {
+  printf 'one\nfixture=%s\n' "$(_ghp)" > tests.sh; echo 'a page' > secrets.md; _commit held-on-main
+  _feature
+  echo two >> tests.sh; echo more >> secrets.md; git mv tests.sh moved.sh; _commit touch
+  echo 'another page' > credentials.md; _commit page
+  _prep prepush --base main
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  echo "t=$(_ghp)" >> moved.sh; _commit add
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK moved.sh ("*"):4 github-token"* ]] || { echo "$output"; return 1; }
+}
+
+@test "prepush: a new key, env or credentials file and a new binary are blocked by what they are" {
+  _feature; : > credentials.json; : > .env.local; printf 'a\0b\n' > blob.bin; _commit files
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK credentials.json credential-file"* ]] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK .env.local env-file"* ]]
+  [[ "$output" == *"BLOCK blob.bin ("*") unscannable-binary"* ]]
+}
+
+@test "prepush: a picture and a Latin-1 text pass under a UTF-8 locale" {
+  _feature; printf '\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\xff\xfe' > tiny.png; printf 'caf\xe9\n' > latin.txt; _commit files
+  LANG=en_US.UTF-8 LC_ALL= _prep prepush --base main
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+}
+
+@test "prepush: a git setting cannot hide added lines" {
+  printf 'a\nb\nc\nd\ne\n' > f.txt; _commit held
+  _feature; printf 'a\nnew\nb\nc\nd\nt=%s\ne\n' "$(_ghp)" > f.txt; _commit two
+  git config diff.interHunkContext 5
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK f.txt ("*"):6 github-token"* ]] || { echo "$output"; return 1; }
+}
+
+@test "prepush: a data file that holds credentials is refused by name also when the base has it" {
+  : > .netrc; : > secrets.yaml; : > secrets.py; _commit held
+  _feature; echo 'x = 1' >> secrets.py; _commit code
+  _prep prepush --base main
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  echo 'login me' >> .netrc; echo 'k: v' >> secrets.yaml; _commit data
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK .netrc credential-file"* && "$output" == *"BLOCK secrets.yaml credential-file"* ]]
+}
+
+@test "prepush: a name in a file git calls binary, after a carriage return, or in the branch name" {
+  _feature; printf '*.dat -diff\n' > .gitattributes; echo 'for Zorblax' > n.dat; _commit attr
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main
+  [ "$status" -eq 1 ] && [[ "$output" == *"HIT n.dat:1"* ]] || { echo "$output"; return 1; }
+  git reset -q --hard main
+  printf 'progress\rfor Zorblax\n' > log.txt; _commit cr
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main
+  [ "$status" -eq 1 ] && [[ "$output" == *"HIT log.txt:1"* ]] || { echo "$output"; return 1; }
+  git reset -q --hard main
+  git checkout -q -b fix/zorblax-outage; echo ok > ok.txt; _commit ok
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main
+  [ "$status" -eq 1 ] && [[ "$output" == *"branch-name"* && "$output" != *zorblax* ]] || { echo "$output"; return 1; }
+}
+
+@test "prepush: hundreds of files take seconds, not minutes" {
+  _feature
+  local i
+  for i in $(seq 1 400); do seq 1 60 > "f$i.txt"; done
+  echo "t=$(_ghp)" >> f399.txt; _commit many
+  SECONDS=0
+  _prep prepush --base main
+  [ "$status" -eq 1 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"BLOCK f399.txt ("*"):61 github-token"* ]] || { echo "$output"; return 1; }
+  [ "$SECONDS" -lt 60 ]
+}
+
+@test "prepush: a text file under a media name is read for names; a source file called secrets passes" {
+  mkdir -p infra; : > infra/secrets.tf; _commit held
+  _feature; echo '# comment' >> infra/secrets.tf; _commit code
+  _prep prepush --base main
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  printf 'scope\nfor Zorblax\n' > sow.pdf; _commit doc
+  SENSITIVE_NAMES_DENYLIST=Zorblax _prep prepush --base main
+  [ "$status" -eq 1 ] && [[ "$output" == *"HIT sow.pdf:2"* ]] || { echo "$output"; return 1; }
+}
+
+@test "land.md: every state that pushes goes through the prepush gate first" {
+  local land="$REPO_ROOT/pr/verbs/land.md" gate push
+  gate="$(grep -n 'gcpr-prep.sh prepush' "$land" | head -1 | cut -d: -f1)"
+  push="$(grep -n '^git push' "$land" | head -1 | cut -d: -f1)"
+  [ -n "$gate" ]
+  [ -n "$push" ]
+  [ "$gate" -lt "$push" ]
+  # no state pushes past it: each one that pushes names step 5, which opens with the gate
+  grep -E '^- \*\*`ahead-pr:<n>`\*\*' "$land" | grep -q 'step 5'
 }

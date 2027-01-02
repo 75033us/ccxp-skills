@@ -24,6 +24,14 @@ setup() {
   export TASK_CLAIM_QUIET=1
 }
 
+# Plain acquire takes a claim `reclaimable` calls stale (T20261230-324379; task_claim_reclaim.bats), so a
+# test about refusing another claimant must say that the holder is live. No gh, no git history.
+_holder_is_live() {
+  _tc_hours_since_last_commit() { printf '0'; }
+  _tc_pr_activity_hours() { printf '99999'; }
+  _tc_has_live_run() { printf ''; }
+}
+
 _mk_task_file() {
   # $1 path → a task file whose BODY also contains decoy "status:"/"claimed_by:"/
   # "owner:" lines, so we prove fm_get/fm_set touch ONLY the leading frontmatter
@@ -552,6 +560,7 @@ print('ok')
   [ "$(_tc_fm_get "$TASK_CLAIM_DIR/T1-demo.md" claimed_by)" = "abc12345@oldbox" ]   # parses
   # a new-format session sees it as someone else's → defers, never steals
   _tc_claimant_id() { printf 'box:/clone'; }
+  _holder_is_live
   run _tc_acquire T1
   [ "$status" -eq 3 ]; [ "$output" = "claimed:abc12345@oldbox" ]
   # release-others ignores it (not mine) — it ages out via the reclaim sweep / release
@@ -785,6 +794,11 @@ print('ok')
   [ "$(_tc_pr_owner 123)" = "untracked" ]
 }
 
+@test "pr-owner: the PR cannot be read -> unknown, never untracked (T20261230-204727)" {
+  _session_gh() { return 1; }
+  [ "$(_tc_pr_owner 123)" = "unknown" ]
+}
+
 @test "pr-owner: task is unclaimed -> free" {
   session_pr_task_id()        { printf 'T20260622-404636'; }
   _tc_resolve_task_location() { printf 'O/R\tdev/TODO/T20260622-404636-x.md'; }
@@ -973,6 +987,24 @@ CC_B_HUB='cc1-bbbbbbbb:1111111111111111'      # machine B, hub clone
   [ "$(_tc_pr_owner 123)" = "mine" ]
 }
 
+@test "pr-owner: a token for the Project board only cannot read the PR, so gh's own account is asked (T20261231-936709)" {
+  gh() {
+    if [ "${GH_TOKEN:-}" = board-only ]; then
+      echo '{"message":"Resource not accessible by personal access token"}'; return 1
+    fi
+    case "$*" in
+      *"--json body"*) printf '%s\n' 'Task: https://github.com/o/hub/blob/main/dev/TODO/T20260622-404636-real.md' ;;
+      *"repo view"*) printf 'o/r\n' ;;
+      *"contents/dev/TODO/T20260622-404636-real.md"*) printf -- '---\nclaimed_by: otherbox:/home/other/clone\n---\n' | base64 ;;
+      *) return 0 ;;
+    esac
+  }
+  unset SESSION_TOKEN
+  PROJECT_PAT=board-only run _tc_pr_owner 123
+  [ "$status" -eq 0 ]
+  [ "$output" = "owned:otherbox:/home/other/clone" ]
+}
+
 # --- cross-repo task-location resolution (REAL function; gh stubbed) --------
 # Guards the T20260622-404636 verification's CRITICAL finding: a decoy blob link
 # preceding the Task: line must NOT redirect us to the wrong file, and a Task:
@@ -1145,7 +1177,7 @@ CC_B_HUB='cc1-bbbbbbbb:1111111111111111'      # machine B, hub clone
 }
 
 # --- pr-owner head-ref fallback for a task file new in THIS PR (T20260918-404944) --
-# /task stage commits queue.md + the new task file in the SAME PR the first time a
+# /task queue commits queue.md + the new task file in the SAME PR the first time a
 # task is staged, so the file legitimately doesn't exist on `main` yet at the
 # moment `/pr address` drives that very PR. _tc_resolve_task_location (main-only)
 # must still fail closed for this case; the head-ref fallback is a SEPARATE
@@ -1609,6 +1641,7 @@ _force_setup() {
 
 @test "acquire without --force still refuses another claimant (exit 3, file unchanged)" {
   _force_setup "cc1-22222222:bbbbbbbbbbbbbbbb"
+  _holder_is_live
   run _tc_acquire T1
   [ "$status" -eq 3 ]
   [ "$output" = "claimed:cc1-22222222:bbbbbbbbbbbbbbbb" ]
@@ -1732,7 +1765,7 @@ _force_setup() {
   # The flag name --force-claim is not a forced takeover and is left out of the pattern.
   run bash -c "cd '$REPO_ROOT' && grep -rIl -E 'task_claim\\.sh[^|;&]*(acquire|--force([^-]|\$))|acquire[^|;&]*--force([^-]|\$)' \
     --include='*.sh' --include='*.md' --include='*.py' --include='*.yml' . \
-    | grep -v -E '^\\./(_session/task_claim\\.sh|address-pr/scripts/force-claim\\.sh|tests/|task/verbs/(claim|release)\\.md|_session/README\\.md|lifecycle\\.md|dev/)' \
+    | grep -v -E '^\\./(_session/task_claim\\.sh|address-pr/scripts/force-claim\\.sh|tests/|task/verbs/claim\\.md|_session/README\\.md|lifecycle\\.md|dev/)' \
     | xargs -r grep -n -E -- '--force([^-]|\$)' | grep -E 'task_claim|acquire' || true"
   [ -z "$output" ]
 }
@@ -1903,6 +1936,17 @@ _amend_stubs() { # closed task in the journal; $1 = changed paths (newline-separ
   _amend_stubs $'dev/JOURNAL/2026-12-01-T20261207-165038-x.md\n_session/task_claim.sh'
   AMEND_ME=me AMEND_AUTHOR=me
   [ "$(_tc_pr_owner 834)" = "untracked" ]
+}
+
+@test "pr-owner: with a board token, our own PR is told by gh's own login, not the token's (T20261231-936709)" {
+  _amend_stubs $'dev/JOURNAL/2026-12-01-T20261207-165038-x.md\n_session/task_claim.sh'
+  gh() { case "$*" in "api user"*) printf 'me' ;; *) return 1 ;; esac; }
+  AMEND_ME=boardbot AMEND_AUTHOR=me
+  [ "$(PROJECT_PAT=board-only _tc_pr_owner 834)" = "untracked" ]
+  # a runner's own token may not ask who it is: then the board token's login answers, as before
+  gh() { return 1; }
+  AMEND_ME=me
+  [ "$(PROJECT_PAT=board-only _tc_pr_owner 834)" = "untracked" ]
 }
 
 @test "pr-owner: code PR on a closed task, another author -> unknown (fail closed)" {
@@ -2368,4 +2412,11 @@ added	dev/JOURNAL/2026-12-17-$PD_ID-x.md"
   CH_JSON='garbage'; CH_TOTAL=2; run _tc_pr_changed 5 O/R; [ "$status" -ne 0 ]
   CH_JSON=''; run _tc_pr_changed 5 O/R; [ "$status" -ne 0 ]
   CH_JSON='{"message":"Not Found"}'; run _tc_pr_changed 5 O/R; [ "$status" -ne 0 ]
+}
+
+@test "_tc_fm_set leaves the task file's mode as it was (T20261230-172672)" {
+  f="$BATS_TEST_TMPDIR/t.md"; _mk_task_file "$f"
+  chmod 644 "$f"
+  _tc_fm_set "$f" status "In Progress"
+  [ -n "$(find "$f" -perm 644)" ]
 }

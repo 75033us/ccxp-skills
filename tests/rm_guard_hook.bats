@@ -322,6 +322,12 @@ rm -rf "$TARGET"'
 
 # -- registration -------------------------------------------------------------
 
+@test "a delete piped to a shell is still seen when the pipe ends its line" {
+  run bash -c "jq -n --arg c \$'echo rm -rf /opt/x |\\nsh' '{tool_name:\"Bash\",tool_input:{command:\$c},cwd:\"/nonexistent-home\"}' | '$HOOK'"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"permissionDecision": "deny"'* ]]
+}
+
 @test "hooks.json registers rm-guard.sh on the Bash matcher; scripts are executable" {
   run jq -r '[.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command] | .[]' "$REPO_ROOT/hooks/hooks.json"
   [ "$status" -eq 0 ]
@@ -349,4 +355,237 @@ rm -rf "$TARGET"          # idempotent: kill any leftover from a prior crashed r
 @test "audit: autopilot's dispatch clone lives under /tmp, so removing it passes" {
   grep -q "/tmp/autopilot-clone-" "$REPO_ROOT/autopilot/scripts/autopilot-state.sh"
   assert_allowed 'rm -rf /tmp/autopilot-clone-myrepo-abc123'
+}
+
+# -- a cd that may fail or not run (T20261230-407320) -------------------------
+# Every delete below names a relative path, and the cwd is not a temp dir: if the cd
+# does not happen, the files of the current folder are removed.
+
+@test "cd: a failing cd before ; or a new line does not make a delete temp" {
+  local gone="$BATS_TEST_TMPDIR/gone"
+  assert_blocked "cd $gone; rm -rf data"
+  assert_blocked "cd $gone
+rm -rf data"
+  assert_blocked "cd $gone 2>/dev/null; rm -rf *"
+  assert_blocked "cd $gone || true; rm -rf data"
+  assert_blocked "cd $gone || echo missing; rm -rf data"
+  assert_blocked "cd $gone && ls; rm -rf data"
+  assert_blocked "cd $gone; find . -delete"
+  assert_blocked "cd $gone; cd sub; rm -rf data"
+  assert_blocked "(cd $gone; rm -rf data)"
+  assert_blocked "bash -c 'cd $gone; rm -rf data'"
+}
+
+@test "cd: a cd that may not run does not make a delete temp, even to a folder that exists" {
+  local here="$BATS_TEST_TMPDIR/here"; mkdir -p "$here"
+  assert_blocked "false && cd $here; rm -rf data"
+  assert_blocked "git fetch && cd $here; rm -rf data"
+  assert_blocked "if [ -n \"\$X\" ]; then cd $here; fi; rm -rf data"
+  assert_blocked "if x; then
+  cd $here
+fi
+rm -rf data"
+  assert_blocked "if x; then cd $here; else rm -rf data; fi"
+  assert_blocked "while x; do cd $here; done; rm -rf data"
+  assert_blocked "for d in a b; do cd $here; done; rm -rf data"
+  assert_blocked "case \$x in a) cd $here ;; esac; rm -rf data"
+  assert_blocked "case \$x in a) cd $here ;; b) rm -rf data ;; esac"
+  assert_blocked "f() { cd $here; }; rm -rf data"
+  assert_blocked "x || { cd $here; }; rm -rf data"
+  assert_blocked "x && { cd $here; }; rm -rf data"
+  assert_blocked "true || cd $here; rm -rf data"
+}
+
+@test "cd: an earlier command of the same line takes the folder away again" {
+  local here="$BATS_TEST_TMPDIR/here"; mkdir -p "$here"
+  assert_blocked "rm -rf $here; cd $here; rm -rf data"
+  assert_blocked "mv $here $here.old; cd $here; rm -rf data"
+  assert_blocked "rm -rf $BATS_TEST_TMPDIR; cd $here; rm -rf data"
+  assert_blocked "git clone https://x.example/r $BATS_TEST_TMPDIR/clone; cd $BATS_TEST_TMPDIR/clone; rm -rf .git"
+  assert_blocked "set -e; set +e; cd $BATS_TEST_TMPDIR/gone; rm -rf data"
+  assert_blocked "set -e; cd $BATS_TEST_TMPDIR/gone && ls; rm -rf data"
+}
+
+@test "cd: a function's body counts, for it may be called" {
+  local here="$BATS_TEST_TMPDIR/here"; mkdir -p "$here"
+  assert_blocked "cd $here
+back() { cd /nonexistent-home/x; }
+back
+rm -rf build"
+  assert_blocked "D=$here
+init() { D=/nonexistent-home/x; }
+init
+rm -rf \"\$D/build\""
+}
+
+@test "cd: an exit that does not leave the shell is no way out" {
+  local gone="$BATS_TEST_TMPDIR/gone"
+  assert_blocked "cd $gone || { if false; then exit 1; fi; }; rm -rf data"
+  assert_blocked "cd $gone || { for x in; do exit 1; done; }; rm -rf data"
+  assert_blocked "cd $gone || { (echo a; exit 1); }; rm -rf data"
+  assert_blocked "cd $gone || { echo no; exit 1; } 2>&1 | tee log; rm -rf data"
+  assert_blocked "cd $gone || return; rm -rf data"
+  assert_blocked "cd $gone || continue; rm -rf data"
+  assert_blocked "! cd $gone && rm -rf data"
+  assert_blocked "set -e; { cd $gone; rm -rf data; } || echo failed"
+  assert_blocked "set -e; (cd $gone; rm -rf data) || echo failed"
+  assert_blocked "if ! cd $gone; then echo no; fi; rm -rf data"
+  assert_blocked "if ! cd $gone; then echo no && exit 1; fi; rm -rf data"
+  assert_blocked "if cd $gone; then exit 1; fi; rm -rf data"
+  assert_blocked "if ! cd $gone; then echo no; elif x; then exit 1; fi; rm -rf data"
+}
+
+@test "cd: a shift written as for(( ((, if(( or \$[ ]) starts no heredoc (T20261230-407320)" {
+  assert_blocked "for((i=0;i<1<<n;i++)); do :; done
+rm -rf data"
+  assert_blocked "if((1<<n)); then :; fi
+rm -rf data"
+  assert_blocked "echo \$[1<<n]
+rm -rf data"
+}
+
+@test "cd: ordinary ways to make and enter a scratch folder stay allowed" {
+  local here="$BATS_TEST_TMPDIR/here" new="$BATS_TEST_TMPDIR/new"; mkdir -p "$here"
+  assert_allowed "rm -rf $here; mkdir -p $here/sub; cd $here; rm -rf out"
+  assert_allowed "rm -rf $here && mkdir -p $here/sub
+cd $here
+rm -rf out"
+  assert_allowed "mkdir -p $new/{src,test}
+cd $new
+rm -rf out"
+  assert_allowed "mkdir -p $new/{src,test}; cd $new/src; rm -rf out"
+  assert_allowed "d=\$(mktemp -d)
+mkdir \$d/a
+cd \$d/a
+rm -rf x"
+  assert_allowed "if ! cd $new; then exit 1; fi
+rm -rf out"
+  assert_allowed "if ! cd $new; then echo no >&2; exit 1; fi; rm -rf out"
+  assert_allowed "if cd $new; then :; else exit 1; fi; rm -rf out"
+  assert_allowed "{ cd $new; } && rm -rf out"
+  assert_allowed "(mkdir $new); cd $new; rm -rf out"
+  assert_allowed "[ -d $new ] || mkdir $new; cd $new; rm -rf out"
+  assert_allowed "test -d $new || mkdir $new; cd $new; rm -rf out"
+}
+
+@test "cd: a branch or an arm that leaves only its loop or function keeps its cd" {
+  local here="$BATS_TEST_TMPDIR/here" w=/nonexistent-home/w; mkdir -p "$here"
+  assert_blocked "cd $here; for d in a b; do if x; then cd $w; break; fi; done; rm -rf build"
+  assert_blocked "cd $here; for d in a b; do if x; then cd $w; continue; fi; done; rm -rf build"
+  assert_blocked "cd $here; f() { if x; then cd $w; return; fi; }; f; rm -rf build"
+  assert_blocked "cd $here; for d in a; do x || { cd $w; break; }; done; rm -rf build"
+  assert_blocked "cd $here; for a in 1 2; do case \$a in 1) cd $w ;; 2) rm -rf build ;; esac; done"
+  assert_blocked "cd $here; for a in 1 2; do if x; then cd $w; else rm -rf build; fi; done"
+}
+
+@test "cd: more ordinary ways to be sure of a folder stay allowed" {
+  local here="$BATS_TEST_TMPDIR/here" new="$BATS_TEST_TMPDIR/new"; mkdir -p "$here/hooks"
+  assert_allowed "rm -f $here/*
+cd $here/hooks
+rm -rf out"
+  assert_allowed "mkdir $new $new/sub; cd $new/sub; rm -rf out"
+  assert_allowed "[[ -d $new ]] || mkdir $new; cd $new; rm -rf out"
+  assert_allowed "for d in a; do if ! cd $new; then continue; fi; rm -rf out; done"
+  assert_allowed "for a in x y; do case \$a in x) cd /nonexistent-home/w; exit;; *) rm -rf $new;; esac; done" "$here"
+  assert_allowed "for a in x y; do case \$a in x) cd /nonexistent-home/w; exit;; *) rm -rf out;; esac; done" "$here"
+  assert_allowed "((cd $here && ls) | wc -l)
+cat <<EOF
+rm -rf data
+EOF"
+}
+
+@test "cd: a folder is not sure when something on the line can still take or skip it" {
+  local new="$BATS_TEST_TMPDIR/new"
+  assert_blocked "mkdir -p $new/a/b; rm -rf $new/*; cd $new/a/b; rm -rf out"
+  assert_blocked "[ -d $new -o -n \"\$X\" ] || mkdir $new; cd $new; rm -rf out"
+  assert_blocked "if [ -n \"\$A\" ] && [ ! -d $new ]; then mkdir $new; fi; cd $new; rm -rf out"
+  assert_blocked "die() { [ -n \"\$K\" ] && return 0; exit 1; }; cd $new || die; rm -rf out"
+  assert_blocked "cd $new || die; rm -rf out"
+  local w=/nonexistent-home/w
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do case \$d in a) cd $w; continue ;; b) rm -rf build ;; esac; done"
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do case \$d in a) cd $w ;; q) exit 1 ;; b) rm -rf build ;; esac; done"
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do case \$d in a) cd $w; continue ;; esac; rm -rf build; done"
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do if x; then cd $w; continue; fi; rm -rf build; done"
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do x || { cd $w; continue; }; rm -rf build; done"
+  assert_allowed "for d in a; do cd $new || { echo no; continue; }; rm -rf out; done"
+  assert_blocked "cd $BATS_TEST_TMPDIR || exit 1; for d in a b; do cd $w || { echo no; cd /tmp; continue; }; rm -rf build; done"
+  assert_blocked "cd $w || { echo no; cd /tmp; }; rm -rf build" "$BATS_TEST_TMPDIR"  mkdir -p "$BATS_TEST_TMPDIR/work/sub"
+  assert_blocked "rm -rf $BATS_TEST_TMPDIR/wor?/*; cd $BATS_TEST_TMPDIR/work/sub; rm -rf build"
+  assert_blocked "rm -rf $BATS_TEST_TMPDIR/w[o]rk; cd $BATS_TEST_TMPDIR/work/sub; rm -rf build"
+}
+
+@test "cd: many uncertain cds do not make the guard slow" {
+  local cmd="" i
+  for i in $(seq 1 40); do cmd+="cd sub$i"$'\n'; done
+  cmd+="rm -rf data"
+  local start=$SECONDS
+  assert_blocked "$cmd"
+  [ $((SECONDS - start)) -lt 5 ]
+}
+
+@test "cd: the refusal says what to write instead" {
+  run run_hook "cd $BATS_TEST_TMPDIR/gone; rm -rf data"
+  [ "$(decision)" = deny ]
+  reason="$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")"
+  [[ "$reason" == *'cd <dir> && rm'* ]] || { echo "$reason"; return 1; }
+  run run_hook 'rm -rf build'
+  [[ "$(jq -r .hookSpecificOutput.permissionDecisionReason <<<"$output")" != *'cd <dir> && rm'* ]]
+}
+
+@test "a shift inside (( )) starts no heredoc that would hide the next delete (T20261230-407320)" {
+  assert_blocked "((x = 1<<n))
+rm -rf data"
+  assert_blocked "for ((i = 0; i < (1<<n); i++)); do echo; done
+rm -rf data"
+  assert_allowed "((x <<= 2))
+cat <<EOF
+rm -rf data
+EOF"
+}
+
+@test "a heredoc with a number as its end word is a heredoc; a shift in a subscript is not (T20261231-333234)" {
+  assert_blocked "cat <<1
+'
+1
+rm -rf data
+# '"
+  assert_blocked "a[1<<3]=x
+rm -rf data"
+  assert_allowed "cat <<3
+rm -rf data
+3"
+}
+
+@test "cd: ordinary work stays allowed" {
+  local here="$BATS_TEST_TMPDIR/here" gone="$BATS_TEST_TMPDIR/gone"; mkdir -p "$here"
+  assert_allowed "cd $gone && rm -rf data"
+  assert_allowed "cd $gone && ls && rm -rf data"
+  assert_allowed "cd $here; rm -rf data"
+  assert_allowed "cd $here
+rm -rf data"
+  assert_allowed "cd $here && make; rm -rf data"
+  assert_allowed "cd $gone || exit 1; rm -rf data"
+  assert_allowed "f() { cd $gone || return; rm -rf data; }; f"
+  assert_allowed "for d in a; do cd $gone || continue; rm -rf data; done"
+  assert_allowed "cd $gone || { echo 'no dir' >&2; exit 1; }; rm -rf data"
+  assert_allowed "set -e
+cd $gone
+rm -rf data"
+  assert_allowed "set -euo pipefail; cd $gone; rm -rf data"
+  assert_allowed "set -o errexit; cd $gone; rm -rf data"
+  assert_allowed "mkdir -p $gone && cd $gone; rm -rf data"
+  assert_allowed "mkdir -p $gone
+cd $gone
+rm -rf data"
+  assert_allowed "rm -rf $gone && mkdir -p $gone && cd $gone; rm -rf data"
+  assert_allowed "d=\$(mktemp -d); cd \"\$d\"; rm -rf data"
+  assert_allowed "d=\$(mktemp -d) && cd \"\$d\" && git init -q; rm -rf data"
+  assert_allowed "cd $gone; rm -rf $gone/data"
+  assert_allowed "if cd $gone; then rm -rf data; fi"
+  assert_allowed "if x; then cd $here; rm -rf data; fi"
+  assert_allowed "for f in a b; do (cd $gone && rm -rf data); done"
+  assert_allowed "(cd $gone && rm -rf data)"
+  assert_allowed "bash -c 'cd $gone && rm -rf data'"
+  assert_allowed "cd $gone; rm -rf data" "$here"
+  assert_allowed "if x; then cd $here; fi; rm -rf data" "$here"
 }

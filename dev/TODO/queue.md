@@ -8,9 +8,6 @@ reprioritize.
 
 - [T20261226-801731](T20261226-801731-fixed-sleeps-in-tests.md): Replace the fixed sleeps in the tests with waits for a condition
 - [T20261224-145829](T20261224-145829-local-reading-scout-and-supervision.md): Local reading for the tools: map, reading list before a job, pilot, supervision
-- [T20261218-316573](T20261218-316573-tests-clone-lock-stale-race-instrument.md): tests workflow: clone_lock.bats stale-lock race failed once, cause unproven, add failure instrumentation
-- [T20261218-257146](T20261218-257146-autopilot-verify-before-record.md): Autopilot verifies each cycle before `record`
-- [T20261218-660507](T20261218-660507-delivery-verifier-subagent.md): Independent verifier subagent, GREEN usage mode only
 - [T20261215-241086](T20261215-241086-verify-ask-rules-under-bypass-and-p-mode.md): Verify native ask rules under bypassPermissions and in an unattended -p run
 - [T20261022-287778](T20261022-287778-ccxp-hud-live-ui-smoke.md): ccxp-hud live-UI smoke test (manual)
 - [T20261211-286460](T20261211-286460-cloudflare-vendored-skill-policy.md): Cloudflare vendored-skill policy: normalize or mark `upstream:`
@@ -21,32 +18,28 @@ reprioritize.
 - [T20261012-949870](T20261012-949870-support-skill-p2-reporter-dry-run.md): support skill P2: status reporter engine in dry-run (cadence, renderer, marker, tick)
 - [T20261012-383399](T20261012-383399-support-skill-p3-live-reporting.md): support skill P3: live reporting (manual-approved one-shot, then scheduled tick on one real task)
 - [T20261012-278418](T20261012-278418-support-skill-p4-ci-enforcement-and-tuning.md): support skill P4: CI enforcement of the regression-commit rule and cadence tuning
-- [T20260829-362863](T20260829-362863-solo-to-team-mode-conversion-checklist.md): Write the solo-mode → team-mode conversion checklist for any ccxp repo
 - [T20261020-131330](T20261020-131330-customer-support-skill-automate-full-support-issue-lifecycle.md): customer-support skill: automate the full lifecycle of a support issue (triage -> deliver)
 - [T20261021-164802](T20261021-164802-review-and-redesign-gh-git-wrappers.md): Review and redesign the gh/git wrappers (bash review + separate-repo Go redesign for per-repo account switching)
 - [T20261211-147747](T20261211-147747-support-p2-owner-decisions-q1-q2-q4-q5-q6-q11.md): owner decisions for support P2 reporter (Q1, Q2, Q4, Q5, Q6, Q11)
 - [T20261211-419771](T20261211-419771-cross-machine-memory-sharing-owner-decision.md): Cross-machine memory sharing: owner decision
-- [T20261211-203779](T20261211-203779-session-brief-hook-for-persona.md): Wire the session-brief SessionStart hook and shrink two persona sections
 - [T20261215-410663](T20261215-410663-bus-request-lifecycle-design.md): Bus request lifecycle (design only)
-- [T20261216-360417](T20261216-360417-explicit-repo-decides-worktree-and-branch-target.md): An explicit `--repo` decides where /task new, stage, claim and release put the worktree and branch
-- [T20261216-857937](T20261216-857937-claimed-session-breaks-pinned-task-lint.md): `claimed_session` in the claim breaks a consumer's pinned task lint
 - [T20261216-353529](T20261216-353529-meeting-secretary-zoom-design.md): Meeting secretary for Zoom sessions (design only)
 - [T20261218-284476](T20261218-284476-fix-missed-check-gap-red-nightlies-found-late.md): Fix the missed-check gap (red nightlies found about 11 hours late)
-- [T20261218-272044](T20261218-272044-autopilot-started-from-hub-follows-the-hub.md): Design how autopilot started from the hub repo follows the HUB
-- [T20261218-198333](T20261218-198333-hub-pins-all-mode.md): `hub-pins.sh --all`: every member's pins in pin order
-- [T20261218-423806](T20261218-423806-autopilot-qualified-task-ids.md): Autopilot state commands accept qualified ids `owner/repo:T<id>`
-- [T20261218-419896](T20261218-419896-autopilot-member-sync-and-clones.md): Autopilot members: discovery, `member-sync`, namespaced clones, failure isolation
-- [T20261218-280305](T20261218-280305-autopilot-next-visit-walks-member-pins.md): `next-visit` walks pins across members (`hub_walk=pins`)
-- [T20261218-364467](T20261218-364467-autopilot-member-caps-and-slots.md): Per-member caps and slots, global caps shared
-- [T20261218-218958](T20261218-218958-autopilot-member-tier-walk.md): Tier walk of unpinned member tasks (`hub_walk=all`)
-- [T20261218-386037](T20261218-386037-autopilot-member-report-off-hud.md): `off`, final report, `report` and HUD across member clones
-- [T20261218-275649](T20261218-275649-autopilot-hub-walk-docs-and-prompt.md): Docs, dispatcher prose and dispatch prompt for the hub walk
-- [T20261218-839823](T20261218-839823-ci-failure-job-post-merge-manual-run-confirms-green.md): CI-failure job: after the fix merges, dispatch the affected workflow manually and confirm green
-- [T20261218-383160](T20261218-383160-tests-spawn-sleeper-remaining-bg-sleep-sites.md): tests: move the remaining background sleep sites to spawn_sleeper
-- [T20261219-160174](T20261219-160174-ccxp-agent-full-file-references.md): ccxp-agent shows full file references (URL if pushed, absolute path if local)
-- [T20261220-420671](T20261220-420671-versioning-scheme-doc-and-guidelines-pointer.md): Versioning scheme as its own doc, guidelines.md refers to it
-- [T20261220-263280](T20261220-263280-repo-sync-auto-sync-default-on.md): Auto-sync on by default
-- [T20261220-303744](T20261220-303744-secret-guard-pat-false-positive-and-heredoc-gap.md): Secret guard: stop flagging `pat`, check heredoc scripts, brief the no-workaround rule
-- [T20261226-712038](T20261226-712038-route-job-classes-by-script.md): Routing to the local lane decided by script
-- [T20261226-121247](T20261226-121247-local-first-pass-in-job-briefs.md): First pass local inside every job brief
 - [T20261227-239504](T20261227-239504-bell-question-rule-corner-cases.md): Corner cases of the terminal bell's question rule
+- [T20261221-316289](T20261221-316289-remove-project-board-mirror.md): Remove the GitHub Project board mirror and the `project-pat` board path
+- [T20261231-146364](T20261231-146364-small-faults-found-while-working-30-and-31-december.md): Small faults found while working on 30 and 31 December
+- [T20261231-959746](T20261231-959746-a-run-deletes-posts-or-merges-what-nobody-asked-for.md): A run deletes, posts or merges what nobody asked for
+- [T20261231-283962](T20261231-283962-bus-notes-queued-jobs-ledger-rows-and-owner-orders-can-be-lo.md): Bus notes, queued jobs, ledger rows and owner orders can be lost
+- [T20261231-891167](T20261231-891167-claims-are-lost-refused-or-released-by-the-skills-themselves.md): Claims are lost, refused or released by the skills themselves
+- [T20261231-208674](T20261231-208674-skill-steps-leave-their-changes-uncommitted-or-in-the-user-s.md): Skill steps leave their changes uncommitted or in the user's clone
+- [T20261231-262543](T20261231-262543-pr-land-pr-address-and-the-support-gate-cannot-get-through-a.md): /pr land, /pr address and the support gate cannot get through as written
+- [T20261231-387256](T20261231-387256-jobs-routines-and-autopilot-cannot-do-or-record-what-they-ar.md): Jobs, routines and autopilot cannot do or record what they are told
+- [T20261231-174562](T20261231-174562-task-files-written-by-skills-fail-the-lint-duplicate-or-lose.md): Task files written by skills fail the lint, duplicate, or lose links
+- [T20261231-115790](T20261231-115790-scripts-fail-on-stock-macos.md): Scripts fail on stock macOS
+- [T20261231-354631](T20261231-354631-status-probe-and-triage-tools-report-a-wrong-result-as-fact.md): Status, probe and triage tools report a wrong result as fact
+- [T20270101-290825](T20270101-290825-wait-pr-settles-wrongly-on-a-stuck-or-partly-registered-chec.md): wait-pr.sh settles wrongly on a stuck or a partly registered check
+- [T20270101-410462](T20270101-410462-the-standup-journal-file-fails-markdown-lint.md): The standup journal file fails markdown lint
+- [T20270101-218383](T20270101-218383-retro-stale-prs-misses-a-pr-merged-before-the-retro.md): The retro's Stale PRs count misses a PR merged before the retro
+- [T20270101-188431](T20270101-188431-pr-gate-cannot-see-a-task-that-the-pr-itself-closes.md): The PR gate cannot see a task that the PR itself closes
+- [T20270101-368949](T20270101-368949-ipm-cut-writes-the-same-heading-once-per-cut-task.md): ipm-cut.sh writes the same heading once per cut task
+- [T20270101-343739](T20270101-343739-hud-day-says-unlimited.md): The usage row says DAY unlimited on a plan with no five-hour limit

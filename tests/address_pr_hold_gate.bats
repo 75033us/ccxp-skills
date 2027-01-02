@@ -103,6 +103,94 @@ clear_() { [ "$status" -eq 0 ]; }
   done
 }
 
+# --- wording people really write (T20261231-322624) ----------------------------
+
+@test "a please, a wip or draft mark, a later sentence and a table cell are held (T20261231-322624)" {
+  local b
+  for b in 'Please do not merge until the vendor answers.' "Please don't merge yet" 'Please hold off merging' \
+           'Pls do not merge.' 'WIP: do not merge' '[WIP] do not merge' 'Draft - hold until Monday' \
+           'Adds x. Do not merge until Friday.' 'Adds x! Please do not merge yet.' 'Ready? **Do not merge** yet.' \
+           '| Do not merge |' '| PR | Do not merge |' '| PR | hold until Friday |' \
+           'WIP — do not merge' 'WIP – do not merge' 'Draft — do not merge yet' '[WIP] — do not merge' \
+           'WIP, do not merge' 'WIP / do not merge' 'IMPORTANT - do not merge yet' '**Status:** DO NOT MERGE' \
+           $'\xe2\x9a\xa0\xef\xb8\x8f Do not merge until Friday' $'\xf0\x9f\x9a\xa7 WIP: do not merge' \
+           'Do **not** merge yet' 'Do *not* merge yet' '[T1] Do not merge' 'Please do not merge the PR yet.' \
+           'Do not merge the pull request until QA signs off.' 'Please hold this PR.' \
+           'Please hold merging until Monday.' 'Please hold the merge until Monday.' \
+           'Please do not merge the PR pending review.' 'Please do not merge the PR — waiting on QA.' \
+           'Please do not merge the PR (waiting on QA).' 'Do not merge the PR after Friday without me.' \
+           'Do not merge the PR while I test it.' 'Please hold this PR pending legal.' \
+           'Do not merge the PR without a second review.' \
+           'Adds a page for devs. Do not merge until Friday.' 'Reads both CSVs. Please do not merge yet.' \
+           'Drops the old TVs. Hold until Monday.' $'\xf0\x9f\x9a\xab Do not merge' $'\xe2\x9d\x97 Do not merge yet' \
+           ':warning: Do not merge' 'Status: on hold' 'On hold until the vendor answers.' '[T1] [HOLD] x' \
+           '**WIP**: do not merge' '(WIP) do not merge' 'WIP do not merge' '**Please** do not merge yet' \
+           'NOTE: do not merge until Friday.' '**Important:** do not merge yet'; do
+    pr "feat: thing" $'Summary.\n\n'"$b"$'\n\nmore' false
+    gate; held || { echo "not held: $b"; return 1; }
+    pr "$b" "body" false
+    gate; held || { echo "title not held: $b"; return 1; }
+  done
+}
+
+@test "in the title a bracketed statement counts anywhere (T20261231-322624)" {
+  local t
+  for t in 'feat: x (do not merge)' 'feat: x [DO NOT MERGE]' 'feat: x (hold)' 'feat(y): x (not for merge)' \
+           'fix(do not merge): x' "feat: x [please don't merge]" 'feat: x [do not merge the PR]' '[Do not merge the PR]'; do
+    pr "$t" "body" false; gate; held || { echo "not held: $t"; return 1; }
+  done
+}
+
+@test "a title that ends in the statement is held (T20261231-322624)" {
+  local t
+  for t in 'feat: DO NOT MERGE' 'feat: x - do not merge' "feat: x — don't merge yet" 'feat(y): Do not merge.' \
+           'feat: x, do not merge' 'feat: x -- do not merge'; do
+    pr "$t" "body" false; gate; held || { echo "not held: $t"; return 1; }
+  done
+}
+
+@test "the text is read in the C locale, whatever the caller's locale (T20261231-322624)" {
+  # gawk 5.4 with no locale set matches no plain word, so every body hold passed
+  local real; real="$(command -v awk)"
+  printf '#!/bin/sh\n[ "$LC_ALL" = C ] || exit 1\nexec %s "$@"\n' "$real" > "$STUB/awk"
+  chmod +x "$STUB/awk"
+  pr "feat: thing" "Do not merge" false
+  PATH="$STUB:$PATH" LC_ALL=en_US.UTF-8 gate; held
+}
+
+@test "a long run of [tags] is read in seconds (T20261231-322624)" {
+  local b; b="$(printf '[a]%.0s' {1..20000})"
+  pr "feat: thing" "$b hold the door" false
+  local from=$SECONDS
+  gate; clear_
+  [ $((SECONDS - from)) -lt 30 ]
+}
+
+@test "a scope, a mention or a quote is still free (T20261231-322624)" {
+  local b t
+  for t in 'fix(hold): read the label once' 'fix(hold)!: x' 'feat: gate (hold label) is read' 'feat: x (do not merge conflicts by hand)' \
+           'Revert "fix(hold): read the label once"' '[T1] fix(hold): read the label once' 'fix (hold): read it' \
+           'fix: rename merge.sh helper (hold.sh)' 'fix: do not merge into a closed branch' 'fix(pr): do not merge drafts'; do
+    pr "$t" "body" false; gate; clear_ || { echo "held: $t"; return 1; }
+  done
+  for b in 'Rows do not merge in the table view when the keys differ.' \
+           'Fixes the merge gate so that a hold is respected.' 'The threshold holds 5 items.' \
+           'Adds x. Do not merge conflicts by hand.' 'The verdict (hold) is printed.' '| rows that do not merge | 3 |' \
+           'Adds x. `Do not merge` is read.' '> Adds x. Please do not merge.' 'WIP: the holder is named' \
+           'Please hold on, we first need the label.' 'The gate prints a verdict (e.g. hold).' \
+           'Note: the merge gate reads it.' 'Note: do not merge conflicts by hand.' \
+           '| 31 | hold |' '| PR | Merged | Hold |' '| hold | blocks the merge |' 'The verdict is one of merge | hold | skip.' \
+           '| **Hold** |' 'Adds a column for merge vs. hold.' 'The verdict is merge vs. hold: both are logged.' \
+           'hold.sh: new script' 'Please hold this lock while it writes.' \
+           'Do not merge the PR by hand.' 'Adds the brief. Do not merge the PR yourself; merge.sh does it.' \
+           'Do not merge the PR-body helpers into one.' 'Hold the merge lock only while writing.' \
+           'Hold the PR number in a variable.' 'Two PRs are on hold in the queue.' \
+           '| PR | Merged | On hold |' '| on hold | skipped by auto-pick |'; do
+    pr "feat: thing" $'Summary.\n\n'"$b" false
+    gate; clear_ || { echo "held: $b"; return 1; }
+  done
+}
+
 # --- narrow match: ordinary prose must not trip it ---------------------------
 
 @test "prose that merely mentions the words is not a hold" {
@@ -134,6 +222,30 @@ clear_() { [ "$status" -eq 0 ]; }
   pr "feat: thing" $'use ```x``` here\nDo not merge\n' false; gate; held
   # an unclosed fence hides the rest (as GitHub renders it)
   pr "feat: thing" $'```\nDo not merge\n' false; gate; clear_
+}
+
+@test "a comment opener that nothing closes hides no later line (T20261231-251909)" {
+  local b
+  for b in 'The gate drops `<!--` blocks.' 'The gate drops ``<!--`` blocks.' 'Strips text after <!-- as markdown does.' \
+           '<!-- never closed' '<!-->' 'a <!-- b'; do
+    pr "feat: thing" "$b"$'\n\nDo not merge' false
+    gate; held || { echo "not held after: $b"; return 1; }
+  done
+  # the closer of a later, unrelated arrow does not make the mid-line opener a comment
+  pr "feat: thing" $'Strips text after <!-- openers.\n\nDo not merge\n\nA --> B' false; gate; held
+  pr "feat: thing" $'<!-- Do not merge' false; gate; held
+  # a title cannot open a comment or a fence in the body
+  pr "feat: <!--" $'Do not merge\n-->' false; gate; held
+  pr '```' 'Do not merge' false; gate; held
+  # lone carriage returns end lines too
+  pr "feat: thing" $'Summary.\rDo not merge\r' false; gate; held
+}
+
+@test "closed comments still hide their text, apostrophes and all (T20261231-251909)" {
+  pr "feat: thing" $'<!-- don\'t remove this\nDo not merge\n-->\nDone.' false; gate; clear_
+  pr "feat: thing" $'## Summary\n\n  <!-- the template\'s note: `x`\nHold: example\n  --> done\n\nall fine' false; gate; clear_
+  pr "feat: thing" $'text <!-- Do not merge --> more\n<!-- a --> <!-- Hold: b -->\n<!--\nHOLD\n--> <!-- c -->' false; gate; clear_
+  pr "feat: hold gate" $'This PR mends how `<!--` and "do not merge" texts are read; a PR on hold stays held.' false; gate; clear_
 }
 
 @test "the title and the body are read as separate texts" {

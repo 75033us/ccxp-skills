@@ -22,6 +22,7 @@
 #
 # Shape (all keys always present):
 #   date, since, errors{}
+#   partial{merged_prs,open_prs,nightly}  only the lists that came back full (100): there may be more
 #   git_log[{sha,subject}]              commits in the window
 #   merged_prs[{number,title,mergedAt}]
 #   open_prs[{number,title,updatedAt}]
@@ -57,6 +58,9 @@ cd "$dir" || exit 3
 today="${date_in:-$(bash "$ROOT/_date/date.sh" today)}"
 since="$(bash "$ROOT/_date/date.sh" add "$today" -1)" || exit 2
 bash "$ROOT/_date/date.sh" dow "$today" >/dev/null || exit 2   # validates --date
+# GitHub reads a bare date as a UTC day: bound its searches by the local days' first instants, with offsets.
+from="$(bash "$ROOT/_date/date.sh" midnight "$since")" || exit 2
+to="$(bash "$ROOT/_date/date.sh" midnight "$today")" || exit 2
 
 # STANDUP_GH / STANDUP_PR_TASK_ID are split on whitespace (a command plus
 # arguments); the defaults are arrays so a skills root containing a space survives.
@@ -69,6 +73,7 @@ err() { ERRS="$(jq -c --arg k "$1" --arg v "$2" '. + {($k): $v}' <<<"$ERRS")"; }
 # section <name> <default-json> <command...>: run the command, accept its stdout
 # only if it is valid JSON; else record the error and use the default.
 OUT='{}'
+LIMIT=100   # the longest PR and run list asked for
 section() {
   local name="$1" def="$2" val; shift 2
   if val="$("$@" 2>/dev/null)" && jq -e . >/dev/null 2>&1 <<<"$val"; then :
@@ -81,12 +86,12 @@ s_git_log() {
     | jq -R -s -c 'split("\n") | map(select(length>0) | split("\t") | {sha: .[0], subject: (.[1:] | join("\t"))})'
 }
 s_merged() {
-  "${gh_cmd[@]}" pr list --state merged --search "merged:>=$since merged:<$today" --limit 100 --json number,title,mergedAt \
+  "${gh_cmd[@]}" pr list --state merged --search "merged:>=$from merged:<$to" --limit "$LIMIT" --json number,title,mergedAt \
     | jq -c 'map({number,title,mergedAt}) | sort_by(.number)'
 }
 OPEN_RAW='[]'
 s_open_raw() {
-  "${gh_cmd[@]}" pr list --state open --limit 100 --json number,title,body,mergeable,updatedAt | jq -c 'sort_by(.number)'
+  "${gh_cmd[@]}" pr list --state open --limit "$LIMIT" --json number,title,body,mergeable,updatedAt | jq -c 'sort_by(.number)'
 }
 s_attention() {
   local n title body mergeable id reasons unresolved open_items
@@ -157,9 +162,9 @@ s_threads() {
 s_ipm() { jq -n -c --arg p "$(IPM_TODAY="$today" bash "$ROOT/_ipm/current.sh" dev/JOURNAL 2>/dev/null)" '$p'; }
 s_nightly() {
   local raw
-  raw="$("${gh_cmd[@]}" run list --branch main --created ">=$since" --limit 100 --json databaseId,name,conclusion,createdAt)" || return 1
+  raw="$("${gh_cmd[@]}" run list --branch main --created ">=$from" --limit "$LIMIT" --json databaseId,name,conclusion,createdAt)" || return 1
   jq -c --arg s "$since" '{since:$s, total:length,
-    failures: [.[] | select(.conclusion=="failure") | {id:.databaseId, name, createdAt}]}' <<<"$raw"
+    failures: [.[] | select(.conclusion | IN("failure","timed_out","startup_failure")) | {id:.databaseId, name, createdAt}]}' <<<"$raw"
 }
 s_attribution() {
   bash "$ROOT/_session/attribution.sh" table "dev" "$since" "$today" 2>/dev/null | awk -F'|' '
@@ -202,5 +207,8 @@ section attribution '[]' s_attribution
 section epics '{"text":"","slack":[]}' s_epics
 section dimensions '{"today":[],"waiting":[],"events":[]}' s_dimensions
 
-jq -n -c --arg d "$today" --arg s "$since" --argjson e "$ERRS" --argjson o "$OUT" \
-  '{date:$d, since:$s, errors:$e} + $o'
+# A list that came back full is not the whole list: name it, so no summary reads it as complete.
+jq -n -c --arg d "$today" --arg s "$since" --argjson e "$ERRS" --argjson o "$OUT" --argjson max "$LIMIT" \
+  '{date:$d, since:$s, errors:$e} + $o
+   | .partial = ({merged_prs: (.merged_prs | length), open_prs: (.open_prs | length), nightly: (.nightly.total // 0)}
+                 | with_entries(select(.value >= $max)))'

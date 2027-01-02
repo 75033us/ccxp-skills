@@ -255,8 +255,228 @@ commit_allow() {
   assert_allowed "$(printf 'cat > notes.md <<EOF\nnever echo $GH_TOKEN\nEOF')"
 }
 
+@test "a here-string starts no heredoc: later lines are still checked (T20261230-407320)" {
+  assert_blocked $'grep -q x <<< hello\ncat .env'
+  assert_blocked $'wc -c <<<"hello"\nenv'
+  assert_blocked $'read v <<<hello\necho "$GH_TOKEN"'
+  assert_blocked $'cat <<< \'x\'\ntool --token abc123def456'
+  assert_blocked $'tr a b <<< "$x"\nset -x; curl -H "$API_TOKEN" https://x.example'
+}
+
+@test "a quoted <<, a comment or a shift starts no heredoc either" {
+  assert_blocked $'echo "write <<EOF first"\ncat .env'
+  assert_blocked $'grep \'<<EOF\' s.sh\ncat .env'
+  assert_blocked $'# usage: cmd <<EOF\ncat .env'
+  assert_blocked $'n=$((1<<shift))\ncat .env'
+  assert_blocked $'(( mask = 1<<shift ))\ncat .env'
+  assert_blocked $'for((i=0;i<1<<n;i++)); do :; done\ncat .env'
+  assert_blocked $'if((1<<shift)); then :; fi\ncat .env'
+  assert_blocked $'echo $[1<<shift]\ncat .env'
+}
+
+@test "a heredoc inside a quoted -c script is still read as a script" {
+  assert_blocked $'docker exec app sh -c \'sh <<EOF\ncat /app/.env\nEOF\''
+  assert_blocked $'bash -c \'sh <<EOF\nprintenv\nEOF\''
+  assert_blocked $'python3 t.py <<<y  # don\'t\nenv'
+  local many="" i
+  for i in $(seq 1 1200); do many+=$'bash t.sh <<<yes\n'; done
+  assert_blocked "${many}printenv"
+}
+
+@test "a real heredoc body stays data after the new reading of the line" {
+  assert_allowed $'cat > notes.md <<EOF\ncat .env\nEOF'
+  assert_allowed $'cat <<-EOF > notes.md\n\tcat .env\n\tEOF'
+  assert_allowed $'git commit -m "$(cat <<\'EOF\'\nfix: say "hi" then don\'t\ncat .env\nEOF\n)"'
+  assert_allowed $'x="$(cat <<EOF\nit\'s ) odd\ncat .env\nEOF\n)"\necho ok'
+  assert_allowed $'cat <<A <<B\ncat .env\nA\ncat .env\nB'
+  assert_allowed $'grep -c x <<< "$y"\ncat > notes.md <<EOF\ncat .env\nEOF'
+  assert_allowed $'echo it\\\'s here # don\'t\ncat > notes.md <<EOF\ncat .env\nEOF'
+}
+
 @test "heredoc scan: override log still names the rule ids" {
   run bash -c "CCXP_ALLOW_SECRETS=1 CCXP_SECRET_GUARD_LOG=$BATS_TEST_TMPDIR/o2.log '$HOOK' <<<'{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"bash <<EOF\\necho \\\"\$GH_TOKEN\\\"\\nEOF\"}}'"
   [ "$status" -eq 0 ]
   grep -q "echo-secret" "$BATS_TEST_TMPDIR/o2.log"
+}
+
+# --- quoted paths, comments, end words, wrappers (T20261231-333234) ---
+
+@test "env file: a quoted path is read as a path" {
+  assert_blocked 'cat ".env"'
+  assert_blocked "cat './config/.env.production'"
+  assert_blocked 'cat "$HOME/My Project/.env"'
+  assert_blocked 'head -n 3 "${DIR}/.env"'
+  assert_blocked 'grep PASSWORD "$APP/.env"'
+  assert_blocked "sed -n '1,9p' \".env\""
+  assert_blocked 'cat <".env"'
+  assert_blocked 'cat .e"n"v'
+}
+
+@test "env file: ordinary quoted words and patterns that only mention it still pass" {
+  assert_allowed 'cat "$HOME/notes/env.md"'
+  assert_allowed 'cat "docs/how to load .env"'
+  assert_allowed "grep -n '.env' .gitignore"
+  assert_allowed "grep -rn '\\.env' src/"
+  assert_allowed "grep -A 3 -e '.env' README.md"
+  assert_allowed "rg -g '!node_modules' '.env' src"
+  assert_allowed 'cat ".env.example"'
+  assert_allowed 'cat .env.example > .env'
+  assert_allowed 'cat defaults >> "$dir/.env"'
+  assert_allowed "grep -q '^API_URL=' .env && echo set"
+  assert_allowed 'grep -c = .env'
+  assert_allowed "export \$(grep -v '^#' .env | xargs)"
+  assert_allowed 'x=$(cat .env)'
+  assert_allowed 'echo "see .env for the keys"'
+}
+
+@test "env file: everyday commands that print no value stay allowed" {
+  assert_allowed 'source .env'
+  assert_allowed 'set -a; . ./.env; set +a'
+  assert_allowed 'docker compose --env-file .env up -d'
+  assert_allowed '[ -f .env ] || cp .env.example .env'
+  assert_allowed "sed -i 's/^PORT=.*/PORT=8080/' .env"
+  assert_allowed 'grep -qxF .env .gitignore || echo .env >> .gitignore'
+  assert_allowed $'cat > .env <<EOF\nPORT=8080\nEOF'
+  assert_allowed "find . -name '.env' -not -path './node_modules/*'"
+  assert_allowed 'grep -rn --exclude .env TOKEN .'
+  assert_allowed "rg --hidden -g '!.env' TOKEN"
+  assert_allowed "grep -o '^[A-Z_]*' .env"
+  assert_allowed 'diff <(grep -o "^[A-Z_]*" .env | sort) <(grep -o "^[A-Z_]*" .env.example | sort)'
+  assert_blocked "grep -o '^API_KEY=.*' .env"
+  assert_blocked 'diff <(cat .env) <(cat .env.example)'
+}
+
+@test "an apostrophe in a comment opens no quote" {
+  assert_blocked $'# see what\'s configured\ncat .env'
+  assert_blocked $'ls # don\'t ask\nenv'
+  assert_blocked $'true;# it\'s fine\necho "$GH_TOKEN"'
+  assert_blocked $'cd x && # the repo\'s own\n  tool --password hunter22'
+  assert_allowed $'# don\'t read cat .env here\nls'
+  assert_allowed $'ls # the user\'s files, not $GH_TOKEN\necho done'
+  assert_allowed $'echo "a # not a comment: it\'s text"\nls'
+  assert_allowed $'echo "${#list[@]} $#"  # it\'s a count'
+}
+
+@test "a # that opens no comment hides nothing after it" {
+  assert_blocked 'echo ${x:- # y}; cat .env'
+  assert_blocked 'echo a\ #b; cat .env'
+  assert_blocked 'echo `ls #`; cat .env'
+  assert_blocked $'echo a\\\n#b; cat .env'
+  assert_blocked 'echo a#b; env'
+}
+
+@test "a heredoc end word with a hyphen or a dot ends the body" {
+  assert_blocked $'cat > n.md <<END-OF-NOTE\ntext\nEND-OF-NOTE\ncat .env'
+  assert_blocked $'cat > n.md <<EOF.md\ntext\nEOF.md\necho "$GH_TOKEN"'
+  assert_blocked $'cat > n.md <<\'END OF NOTE\'\ntext\nEND OF NOTE\nenv'
+  assert_blocked $'bash <<END-SH\ncat .env\nEND-SH'
+  assert_allowed $'cat > n.md <<END-OF-NOTE\ncat .env\nit\'s prose\nEND-OF-NOTE\nls'
+  assert_allowed $'cat > n.md <<\\EOF\ncat .env\nEOF\nls'
+}
+
+@test "env file: reading it behind sudo, a keyword, a brace or an echoed substitution" {
+  assert_blocked 'sudo cat .env'
+  assert_blocked 'sudo -u app cat /srv/app/.env'
+  assert_blocked 'if test -f .env; then cat .env; fi'
+  assert_blocked 'for f in a b; do cat .env; done'
+  assert_blocked '{ cat .env; }'
+  assert_blocked '( cd app && cat .env )'
+  assert_blocked 'time cat .env'
+  assert_blocked 'FOO=1 cat .env'
+  assert_blocked 'echo "$(cat .env)"'
+  assert_blocked 'echo "keys: `cat .env`"'
+  assert_blocked 'printf %s "$(grep KEY .env)"'
+  assert_allowed 'sudo cp .env.example .env'
+  assert_allowed 'if grep -q KEY .env; then echo yes; fi'
+  assert_allowed 'echo "$(cat .env.example)"'
+  assert_allowed 'echo "$(wc -l < .env)"'
+  assert_allowed 'echo "$(grep -c = .env)"'
+  assert_allowed 'echo "$(cat .env)" > copy.env'
+  assert_allowed "echo '\$(cat .env)'"
+}
+
+@test "a GitLab token literal is refused" {
+  assert_blocked "curl -H 'PRIVATE-TOKEN: gl""pat-Ab12Cd34Ef56Gh78Ij90' https://x.example"
+}
+
+@test "a ( or a << inside \${ } opens nothing, and a ' there is a character inside quotes" {
+  assert_blocked $'echo "${name%% (*}"\ncat .env'
+  assert_blocked $'x=${a[1<<2]}\ncat .env'
+  assert_blocked $'echo "${x:-it\'s}" # don\'t\ncat .env'
+  assert_allowed $'echo "${name%% (*}"\ncat <<EOF > notes.md\nenv\ncat .env\nEOF'
+  assert_allowed $'echo "${x:-none yet (}"\ncat <<EOF > notes.md\ncat .env\nEOF'
+  assert_allowed $'echo "${x#\'"\'}"\ncat <<EOF > notes.md\ncat .env\nEOF'
+}
+
+@test "a shift in a subscript opens no heredoc, and a redirect on a later line is not the group's" {
+  assert_blocked $'a[1<<3]=x\ncat .env'
+  assert_blocked $'a[1<<3]=x\nprintenv'
+  assert_blocked $'( cd app; cat .env )\n> app.log'
+  assert_allowed $'( cd app; cat .env ) > app.log'
+}
+
+@test "env file: grep -o of a key name shows no value, sed -i writing to the screen does" {
+  assert_allowed 'for k in A B; do grep -m1 -o "^$k=" .env; done'
+  assert_allowed "grep -o '^API_KEY=' .env"
+  assert_blocked "grep -o '^API_KEY=.*' .env"
+  assert_blocked "sed -i -e 's/a/b/' -e 'w /dev/stdout' .env"
+}
+
+@test "a # joined to a word by a continued line is no comment" {
+  assert_blocked $'echo a\\\n#b; echo "$GH_TOKEN"'
+  assert_blocked $'echo a\\\n#b; env'
+  assert_allowed $'echo a \\\n# echo "$GH_TOKEN"'
+}
+
+@test "env file: an option that takes a value is not read as the pattern" {
+  assert_allowed "grep -rn --include '*.py' '.env' src"
+  assert_allowed "grep -rn --exclude-dir node_modules '.env' ."
+  assert_allowed "rg --max-depth 2 '.env' src"
+  assert_allowed "rg --sort path '.env' ."
+  assert_allowed "rg --type-add 'web:*.html' '.env' ."
+  assert_blocked "grep -r --include .env PASSWORD ."
+  assert_blocked "grep -r --include=.env PASSWORD ."
+  assert_allowed "rg --color never '.env' src"
+  assert_allowed "rg -n --max-columns 200 '.env' ."
+  assert_allowed "rg --threads 4 --encoding utf-8 '.env' ."
+  assert_blocked "grep --color PASSWORD .env"
+  assert_blocked "rg --color never PASSWORD .env"
+  assert_blocked "rg -g .env PASSWORD ."
+  assert_allowed "grep -rl --include .env PASSWORD ."
+}
+
+@test "env file: a read whose output shows no value is allowed" {
+  assert_allowed "diff <(sed 's/=.*//' .env | sort) <(sed 's/=.*//' .env.example | sort)"
+  assert_allowed "comm -23 <(grep -v '^#' .env.example | cut -d= -f1 | sort) <(grep -v '^#' .env | cut -d= -f1 | sort)"
+  assert_allowed 'echo "lines: $(cat .env | wc -l)"'
+  assert_allowed "echo \"keys: \$(grep -v '^#' .env | cut -d= -f1 | tr '\\n' ' ')\""
+  assert_allowed "if cat .env | grep -q '^PORT='; then echo yes; fi"
+  assert_allowed "if [ -f .env ]; then grep -v '^#' .env | cut -d= -f1; fi"
+  assert_allowed 'if grep PASSWORD .env > /dev/null; then echo ok; fi'
+  assert_allowed '! grep PORT .env >/dev/null && echo "PORT=3000" >> .env'
+  assert_allowed "[ -f .env ] && { grep -v '^OLD=' .env > .env.new; mv .env.new .env; }"
+  assert_allowed "{ grep -v '^OLD=' .env; echo NEW=1; } > .env.new"
+  assert_allowed "( grep -v '^OLD=' .env; echo NEW=1 ) > .env.new"
+  assert_allowed "sed 's/=.*/=<set>/' .env"
+  assert_allowed "source <(grep -v '^#' .env)"
+  assert_allowed "while IFS= read -r l; do export \"\$l\"; done < <(grep -v '^#' .env)"
+}
+
+@test "env file: a redirect or a pipe that still shows the values is refused" {
+  assert_blocked 'cat .env 2>/dev/null'
+  assert_blocked 'cat .env > /dev/stderr'
+  assert_blocked 'cat .env >&2'
+  assert_blocked 'cat .env | sort'
+  assert_blocked 'cat .env | tee /dev/stderr | wc -l'
+  assert_blocked "grep KEY .env | cut -d= -f2"
+  assert_blocked "sed 's/=.*/&/' .env"
+  assert_blocked '{ cat .env; } 2>/dev/null'
+  assert_blocked "source <(cat .env); cat .env"
+}
+
+@test "env file: an echoed substitution over several lines is read too" {
+  assert_blocked $'echo $(\ncat .env\n)'
+  assert_blocked $'cat <<< "$(\ncat .env\n)"'
+  assert_blocked $'echo "$(echo "$(cat .env)")"'
+  assert_allowed $'echo "$(\ncat .env | wc -l\n)"'
 }

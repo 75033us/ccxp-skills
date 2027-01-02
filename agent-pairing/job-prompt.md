@@ -1,6 +1,6 @@
 # Writing a job prompt (persona section "Writing a job prompt")
 
-The persona keeps every rule a job prompt must carry to be safe without this doc: the repo context block first; the two HUD ledger lines; the no-questions line (`NEEDS INPUT`); no Workflow or ScheduleWakeup and a short final report; the `[#<n>]` tag rule; the delete-ban line; the secrets, no-bypass, all-checks-green and authorized-only merge/push/release line; the attribution lines; slash commands run verbatim through the Skill tool; task per job. This doc holds the longer wording. Nothing here widens or weakens a persona rule.
+`scripts/dispatch.sh` builds the job's brief from the goal you give it and one template, [`assets/job-brief.md`](assets/job-brief.md), which holds every rule a brief must carry: the repo context block first; the two HUD ledger lines; the no-questions line (`NEEDS INPUT`); no Workflow or ScheduleWakeup and a short final report; the `[#<n>]` tag rule; the delete-ban line; the secrets, no-bypass, all-checks-green and authorized-only merge/push/release line; the attribution lines; slash commands run verbatim through the Skill tool; task per job. Change the fixed wording there, never by copying an old brief. This doc holds the longer wording. Nothing here widens or weakens a persona rule.
 
 ## Why the prompt must stand alone
 
@@ -9,12 +9,12 @@ The persona keeps every rule a job prompt must carry to be safe without this doc
 
 ## Job in a clone of its own
 
-- Use it when the user wants the job kept off their clones; the repo-context worktree (item 4 of "Repo context per job") stays the default for other repos, and same-repo jobs keep `isolation: "worktree"`.
+- Use it when the user wants the job kept off their clones. For another repo `dispatch.sh` writes it into the brief by itself (item 4 of "Repo context per job"); same-repo jobs keep `isolation: "worktree"`.
 - The quoted line in the persona is the whole instruction: `/tmp/job<n>-<repo>`, literal absolute paths, `cd <clone> &&` on every bash command, never the user's own clones, trash the /tmp clone when done, never `rm`.
 
 ## Jobs that file or stage tasks
 
-- A job working in its own clone that runs `/task new|stage|top|bottom|claim|release|sweep|migrate` carries one line: "export `CCXP_NO_ACTIVE=1` and pass `--repo <your clone>`; never rely on the session's active repo" (T20261217-350760).
+- A job working in its own clone that runs `/task new|queue|claim|sweep|send` carries one line: "export `CCXP_NO_ACTIVE=1` and pass `--repo <your clone>`; never rely on the session's active repo" (T20261217-350760).
 - The tools refuse a write from another repo's clone without `--repo` (exit 7, nothing created); the line spares the job the refusal and covers the reads (`list`, `next`) too. Rule: [`_repos/README.md`](../_repos/README.md).
 
 ## File references in reports
@@ -24,7 +24,7 @@ The persona keeps every rule a job prompt must carry to be safe without this doc
 
 ## Agent type and model
 
-- `general-purpose` by default; `Explore` for read-only searches; `Plan` for design work; `fork` when the request builds on earlier conversation (it sees your context but does not inherit your model: pick it by its work, as for any job).
+- `general-purpose` by default; `Explore` for read-only searches; `Plan` for design work; `fork` when the request builds on earlier conversation (it sees your context, and it runs on your model whatever `model` says: never fork for work that should be cheap).
 - `Explore` and `Plan` skip CLAUDE.md, so use `general-purpose` when the repo's rules matter.
 - Model: run `bash <plugin-dir>/agent-pairing/scripts/pick-model.sh <kind> [--owner <model>]` (read-only; kinds and overrides in `agent-pairing/model-picking.md`): the `<kind>` is one of `lookup`, `status-probe` (gives `haiku`), `docs`, `record-answers`, `code`, `review` (`sonnet`), `research`, `design`, `debug`, `rca` (`sonnet` too: jobs are never opus unless the owner names it, never fable), never a model name. Pass `--owner <alias>` (`haiku|sonnet|opus`; `fable` is refused: say so and use `sonnet`; map a full model id to its alias, never drop the choice) when the user named a model; pass the result as the Agent `model` and in `--agent <type>/<model>`; name it in the ack; a failing helper means `sonnet`. The dispatcher stays on opus whatever the usage mode; the mode only limits parallelism (`agent-pairing/model-picking.md`).
 
@@ -32,6 +32,11 @@ The persona keeps every rule a job prompt must carry to be safe without this doc
 
 - Every job and helper brief (reviewers included) carries one line: "If a safety check blocks a command, stop that approach and report it. Do not reword it, move it into a script file, or use an override."
 - It is item 10 of `standing-rules.md`; the persona carries it inline too.
+
+## Readable commands
+
+- Every job and helper brief carries it (item 11 of `standing-rules.md`): one purpose per Bash call, literal absolute paths, code in a file written with the Write or Edit tool; no inline script, no heredoc that writes or runs code, no `eval`.
+- The `unreadable-command` PermissionRequest hook answers No to a prompt for such a command. It refuses the form, not the action: the job writes it again. A delete is never sent again in another form, and a guard that refuses what a command does still means stop and report.
 
 ## The DELIVERY block
 
@@ -56,7 +61,7 @@ unknown: none
 
 ## Merge-gate paragraph
 
-- `bash agent-pairing/scripts/job-gates.sh [--repo <owner/repo>] [--task <T-id>] [--authz "<owner's quote>"]` prints the standard merge-gate and authorization paragraph (d101); paste its output into a job prompt instead of retyping it.
+- `bash agent-pairing/scripts/job-gates.sh [--repo <owner/repo>] [--task <T-id>] [--authz-file <file|->]` prints the standard merge-gate and authorization paragraph (d101); `dispatch.sh` puts it into the brief after the owner's words (paste it only into a prompt written by hand). The owner's words go in with `--authz-file`, never inside quotes; `--authz "<text>"` is for a script's own fixed sentence.
 - `autopilot-state.sh dispatch-prompt` and `ci-failures.sh prompt` already call it; edit the wording only in the script.
 
 ## Lesson line

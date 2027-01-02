@@ -10,7 +10,7 @@ lifecycle: `status:new -> triaged -> in-progress -> delivered -> (closed)`.
   `kb:candidate|published` (`area:*`, `family:*`, `substrate:*`, `track:poc` unchanged).
 - Scheme v2 (2026-10-21) renamed the bare names; old names stay read-side aliases.
 - **All label names live in `<skills-root>/customer-support/scripts/label_names.sh`**; never write a literal
-  elsewhere. Sibling of `/task track` (intake only); design: `T20261012-373882`.
+  elsewhere. Sibling of `/task new <link>` (intake only); design: `T20261012-373882`.
 
 **Never self-reported.** `deliver` is evidence-gated (a real reachability
 check, never "I sent it so it must be fine" — the regression case this
@@ -21,7 +21,7 @@ support team — the delivering engineer can never close their own delivery.
 
 `<subcommand> <issue-ref>` — `issue-ref` is an issue URL or `owner/repo#N`
 (default repo: `Synx-Data-Labs/synxdb-support`), parsed the same way as
-`/task track` (`bash <skills-root>/_support/parse-issue-url.sh`).
+`/task new <link>` (`bash <skills-root>/_support/parse-issue-url.sh`).
 
 | Subcommand | Transition | Notes |
 |---|---|---|
@@ -83,6 +83,15 @@ bash <skills-root>/customer-support/scripts/transition.sh needs-upstream <owner>
 - `accept` runs the identity gate (§ 5 below) BEFORE any label write.
 
 The building blocks (`state_machine.sh`, `labels.sh`, the gates) are composed by `transition.sh`; always drive through it.
+
+### The nudge comment (`request-confirm`)
+
+`transition.sh request-confirm` posts nothing: it checks that the issue is `delivered` and changes no label. The comment is a step of its own:
+
+1. A release issue with a dead link: run `links` again first (§ 4).
+2. Write the text to a file, then `bash <skills-root>/customer-support/scripts/draft_reply.sh draft <owner>/<repo>#<number> <file>` (it lints the text and prints the draft's path).
+3. Show the person the draft. Post it only when the person orders it, never by itself: `gh issue comment <number> --repo <owner>/<repo> --body-file <draft>`. A comment from an account other than the one that labelled `delivered` makes `sweep` flag the issue for a human (§ 7).
+4. Say "nudged" only with the comment URL `gh` printed; otherwise say "drafted, not posted".
 
 ### 3. `deliver`'s evidence gate (hard gate — never self-report)
 

@@ -957,8 +957,8 @@ _plan() { _report "$@"; _ap plan "$BATS_TEST_TMPDIR/report.txt"; }
   done
   run grep -n -F 'autopilot-state.sh visit' "$s"; [ "$status" -eq 0 ]            # Phase 4 visits the finished cycle
   run grep -n -F 'task-ready.sh' "$s"; [ "$status" -eq 0 ]                        # and takes the post-cycle snapshot
-  run grep -n 'No `/task bottom`, no `queue.md` edit, no housekeeping agent' "$s"; [ "$status" -ne 0 ]
-  run grep -n 'no `/task bottom`, no `queue.md` edit, no housekeeping agent' "$s"; [ "$status" -eq 0 ]
+  run grep -n 'No `/task queue ... bottom`, no `queue.md` edit, no housekeeping agent' "$s"; [ "$status" -ne 0 ]
+  run grep -n 'no `/task queue ... bottom`, no `queue.md` edit, no housekeeping agent' "$s"; [ "$status" -eq 0 ]
   run grep -n -E 'park refused|BOTTOMED:|HOUSEKEEPING-FAILED' "$s"; [ "$status" -ne 0 ]
   run grep -n -E 'max_visits|parked-list|park after|no-progress visit' "$s"; [ "$status" -ne 0 ]   # retired in T20261124-115593
   run grep -n -E 'needs-human\.sh|autopilot-state\.sh (marked|attention-list|skip|unskip)|skip_ids|--skip-needs-human' "$s"; [ "$status" -ne 0 ]
@@ -2467,4 +2467,16 @@ _pd_stall() { AUTOPILOT_NOW="$1" _ap visit T20260101-000001 stalled "waits on th
   printf '%s' '{"probe_recheck_hours": "08"}' > "$AUTOPILOT_CONFIG_FILE"
   AUTOPILOT_NOW="2026-10-28T17:00:00Z" run _ap probe-decision T20260101-000001 READY snapA; [ "$status" -eq 0 ]; [[ "$output" == "skip unchanged since "* ]]
   AUTOPILOT_NOW="2026-10-28T18:00:00Z" run _ap probe-decision T20260101-000001 READY snapA; [ "$output" = dispatch ]
+}
+
+@test "config-set writes through a linked config file (T20261230-172672)" {
+  echo '{"keep_me": 1}' >"$BATS_TEST_TMPDIR/real-config.json"
+  ln -s "$BATS_TEST_TMPDIR/real-config.json" "$BATS_TEST_TMPDIR/linked-config.json"
+  chmod 640 "$BATS_TEST_TMPDIR/real-config.json"
+  AUTOPILOT_CONFIG_FILE="$BATS_TEST_TMPDIR/linked-config.json" run _ap config-set daily_cycle_cap 2
+  [ "$status" -eq 0 ]
+  [ -L "$BATS_TEST_TMPDIR/linked-config.json" ]
+  [ "$(stat -c %a "$BATS_TEST_TMPDIR/real-config.json" 2>/dev/null || stat -f %Lp "$BATS_TEST_TMPDIR/real-config.json")" = "640" ]
+  [ "$(jq -r .daily_cycle_cap "$BATS_TEST_TMPDIR/real-config.json")" = "2" ]
+  [ "$(jq -r .keep_me "$BATS_TEST_TMPDIR/real-config.json")" = "1" ]
 }

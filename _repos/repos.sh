@@ -35,6 +35,8 @@ REPOS_DEFAULT_DEPTH=2   # 1 level of children + the owner/repo container level
 source "$(dirname -- "${BASH_SOURCE[0]}")/resolve.sh"
 # shellcheck source=/dev/null
 source "$(dirname -- "${BASH_SOURCE[0]}")/active.sh"
+# shellcheck source=../_files/keep-copy.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/../_files/keep-copy.sh"
 
 function repos-die() { printf 'repos: %s\n' "$*" >&2; return "${REPOS_RC:-2}"; }
 
@@ -104,11 +106,7 @@ function repos-qualifies() {
 
 # repos-slug <dir> — owner/repo from origin, or empty.
 function repos-slug() {
-  local u
-  u="$(git -C "$1" remote get-url origin 2>/dev/null || true)"
-  u="${u%.git}"; u="${u%/}"
-  [ -n "$u" ] || return 0
-  printf '%s\n' "$u" | awk -F'[:/]' 'NF>=2 { print $(NF-1) "/" $NF }'
+  remote-slug "$(git -C "$1" remote get-url origin 2>/dev/null || true)" || true
 }
 
 # --- registry file ---------------------------------------------------------
@@ -128,10 +126,11 @@ function repos-registry-read() {
 
 # repos-write-atomic <file> — stdin to file via temp + mv.
 function repos-write-atomic() {
-  local f="$1" tmp
+  local f tmp
+  f="$(link-target "$1")" || return 1   # a linked registry stays a link
   mkdir -p "$(dirname "$f")"
   tmp="$(mktemp "$(dirname "$f")/.ccxp-repos.XXXXXX")"
-  cat >"$tmp" && mv "$tmp" "$f"
+  cat >"$tmp" && link-mode "$1" "$tmp" && mv "$tmp" "$f"
 }
 
 # --- walking ---------------------------------------------------------------

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Unit tests for skill_score.py, skill_eval.py (grader only) and
-skill_feedback.py. Run: python3 skill-conventions/scripts/test_skill_quality.py
+"""Unit tests for skill_score.py, skill_eval.py (grader only),
+skill_feedback.py and skill_records.py. Run: python3 skill-conventions/scripts/test_skill_quality.py
 """
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import skill_eval
 import skill_feedback
@@ -205,11 +208,11 @@ class RepoEvalsTest(unittest.TestCase):
     def test_router_evals_cover_the_verbs_and_the_migrate_split(self):
         spec = json.loads((self.REPO / "task/evals/evals.json").read_text())
         text = json.dumps(spec)
-        for verb in ("new", "migrate", "track", "list", "next", "top"):
+        for verb in ("new", "send", "queue", "list", "next"):
             self.assertTrue(f'"verb": "{verb}"' in text or
                             f"verbs/{verb}\\\\.md" in text, verb)
         self.assertGreaterEqual(len(spec["evals"]), 8)
-        # both directions of the /task migrate vs /migrate confusion
+        # both directions of the /task send vs /migrate confusion
         self.assertIn('"skill_not_invoked", "skill": "migrate"', text)
         self.assertIn('"skill_not_invoked", "skill": "task"', text)
 
@@ -341,6 +344,113 @@ class FeedbackTest(unittest.TestCase):
     def test_rejects_unknown_kind(self):
         with self.assertRaises(SystemExit):
             skill_feedback.add("todo", "meh", "x")
+
+
+class EvalEnvTest(unittest.TestCase):
+    """An eval run is unattended: the stored logins must not be at hand (T20261230-407320)."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        base = {"PATH": os.environ["PATH"], "HOME": str(self.tmp), "SSH_AUTH_SOCK": "/x",
+                "GIT_ASKPASS": "/x", "GH_ENTERPRISE_TOKEN": "x", "SLACK_X": "x",
+                "GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "user.name",
+                "GIT_CONFIG_VALUE_0": "kept"}
+        self.env = skill_eval.eval_env(base, self.tmp)
+
+    def git(self, *args, **kw):
+        return subprocess.run(["git", *args], env=self.env, cwd=self.tmp,
+                              capture_output=True, text=True, **kw)
+
+    def test_gh_gets_no_stored_login(self):
+        for name in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN"):
+            self.assertEqual(self.env[name], skill_eval.NO_LOGIN)
+        self.assertEqual(os.listdir(self.env["GH_CONFIG_DIR"]), [])
+        self.assertNotIn("SLACK_X", self.env)
+
+    def test_git_asks_no_stored_helper(self):
+        (self.tmp / ".gitconfig").write_text(
+            '[credential]\n\thelper = "!f() { echo username=u; echo password=stored; }; f"\n'
+            '[credential "https://example.invalid"]\n'
+            '\thelper = "!f() { echo username=u; echo password=stored; }; f"\n')
+        got = self.git("credential", "fill", input="protocol=https\nhost=example.invalid\n\n")
+        self.assertNotIn("stored", got.stdout)
+        self.assertNotEqual(got.returncode, 0)
+        self.assertEqual(self.git("config", "user.name").stdout.strip(), "kept")
+
+    def test_the_run_gets_that_environment(self):
+        done = subprocess.CompletedProcess([], 0, stdout="", stderr="")
+        with patch.object(skill_eval.subprocess, "run", return_value=done) as run, \
+                patch.dict(os.environ, {"GH_TOKEN": "x"}):
+            _, workdir = skill_eval.run_case({"prompt": "p"}, self.tmp)
+        shutil.rmtree(workdir)
+        cmd, env = run.call_args.args[0], run.call_args.kwargs["env"]
+        self.assertEqual(cmd[0], "claude")
+        self.assertEqual(env["GH_TOKEN"], skill_eval.NO_LOGIN)
+
+    def test_ssh_offers_no_key(self):
+        self.assertNotIn("SSH_AUTH_SOCK", self.env)
+        self.assertIn("IdentitiesOnly=yes", self.env["GIT_SSH_COMMAND"])
+        self.assertIn("IdentityFile=/dev/null", self.env["GIT_SSH_COMMAND"])
+
+
+class InstalledRecordsTest(unittest.TestCase):
+    """An update replaces the installed plugin's folder: its records live in the profile (T20261230-172672)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.profile = Path(self._tmp.name).resolve() / "profile"
+        self.plugin = self.profile / "plugins" / "cache" / "m" / "p" / "1.0.0"
+        scripts = self.plugin / "skill-conventions" / "scripts"
+        shutil.copytree(Path(__file__).resolve().parent, scripts)
+        (self.plugin / "dev" / "quality").mkdir(parents=True)
+        self.records = self.profile / "ccxp-skill-quality"
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("SKILL_FEEDBACK_LOG", None)
+
+    def test_feedback_of_an_installed_plugin_goes_to_the_profile(self):
+        script = self.plugin / "skill-conventions" / "scripts" / "skill_feedback.py"
+        subprocess.run(["python3", str(script), "add", "demo", "correction", "x"], check=True,
+                       capture_output=True)
+        self.assertTrue((self.records / "skill-feedback.jsonl").is_file())
+        self.assertFalse((self.plugin / "dev" / "quality" / "skill-feedback.jsonl").exists())
+
+    def test_the_config_dir_wins(self):
+        os.environ["CLAUDE_CONFIG_DIR"] = str(self.profile.parent / "other")
+        script = self.plugin / "skill-conventions" / "scripts" / "skill_feedback.py"
+        subprocess.run(["python3", str(script), "add", "demo", "correction", "x"], check=True,
+                       capture_output=True)
+        self.assertTrue((self.profile.parent / "other" / "ccxp-skill-quality" / "skill-feedback.jsonl").is_file())
+
+    def test_a_linked_plugins_folder_is_still_the_profile(self):
+        cache = self.profile / "plugins" / "cache"
+        cache.rename(self.profile.parent / "elsewhere")
+        cache.symlink_to(self.profile.parent / "elsewhere")
+        script = self.plugin / "skill-conventions" / "scripts" / "skill_feedback.py"
+        subprocess.run(["python3", str(script), "add", "demo", "correction", "x"], check=True,
+                       capture_output=True)
+        self.assertTrue((self.records / "skill-feedback.jsonl").is_file())
+
+    def test_eval_records_go_there_and_the_score_reads_them(self):
+        report = [{"id": "a", "runs": 1, "passed_runs": 1, "pass": True}]
+        summary = {"skill": "demo", "pass_rate": 1.0}
+        with patch.object(skill_eval, "REPO", self.plugin), \
+                patch.object(skill_eval, "run_skill", return_value=report), \
+                patch.object(skill_eval, "summarize", return_value=summary), \
+                patch("builtins.print"):
+            for _ in range(3):
+                skill_eval.main(["demo", "--record"])
+        self.assertEqual(len((self.records / "skill-evals.jsonl").read_text().splitlines()), 3)
+        d = make_repo(self.plugin)
+        (d / "evals").mkdir()
+        (d / "evals" / "evals.json").write_text(json.dumps({"evals": [
+            {"id": i, "assertions": [{"type": "x"}]} for i in "abc"]}))
+        self.assertEqual(skill_score.maturity(d, self.plugin, 90), "L4 Master")
 
 
 if __name__ == "__main__":

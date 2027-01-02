@@ -185,6 +185,34 @@ ls /proc/self/environ-notes
   expect_blocked $'sh <<EOF\nexport -p\nEOF'
 }
 
+@test "a here-string, a quoted << or a shift starts no heredoc (T20261230-407320)" {
+  expect_blocked $'wc -c <<<hello\nwc -l < /proc/self/environ'
+  expect_blocked $'wc -c <<< "hello"\nwc -l < /proc/self/environ'
+  expect_blocked $'grep -c x <<<\'word\'\ntr a b < /proc/self/environ'
+  expect_blocked $'echo "write <<EOF first"\nwc -l < /proc/self/environ'
+  expect_blocked $'# cat <<EOF\nwc -l < /proc/self/environ'
+  expect_blocked $'n=$((1<<shift))\nwc -l < /proc/self/environ'
+  expect_blocked $'for((i=0;i<1<<n;i++)); do :; done\nwc -l < /proc/self/environ'
+  expect_blocked $'echo $[1<<shift]\nwc -l < /proc/self/environ'
+}
+
+@test "a heredoc end word with a hyphen or a dot ends the body (T20261231-333234)" {
+  expect_blocked $'cat > n.md <<END-OF-NOTE\ntext\nEND-OF-NOTE\nwc -l < /proc/self/environ'
+  expect_blocked $'cat > n.md <<\'END OF NOTE\'\ntext\nEND OF NOTE\nwc -l < /proc/self/environ'
+  expect_allowed $'cat > n.md <<END-OF-NOTE\nwc -l < /proc/self/environ\nEND-OF-NOTE'
+}
+
+@test "a ( inside \${ } hides no later line" {
+  expect_blocked $'echo "${name%% (*}"\nwc -l < /proc/self/environ'
+  expect_blocked $'x=${a[1<<2]}\nenv'
+}
+
+@test "a redirect written in a heredoc body or in a quoted message stays data" {
+  expect_allowed $'cat <<EOF > notes.md\nwc -l < /proc/self/environ\nEOF'
+  expect_allowed $'git commit -m "$(cat <<\'EOF\'\nfix: say "no" to\nwc -l < /proc/self/environ\nEOF\n)"'
+  expect_allowed $'git commit -m "docs: never\nwc -l < /proc/self/environ"'
+}
+
 @test "multi-line commands are analysed line by line" {
   expect_blocked $'echo start\nenv'
   expect_allowed $'echo start\nexport FOO=bar\n# env'

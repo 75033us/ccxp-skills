@@ -106,3 +106,47 @@ EOF
   run bash "$REPO_ROOT/_session/lint_frozen.sh" bogus-verb
   [ "$status" -eq 64 ]
 }
+
+# T20261230-204727: an installed plugin has no <profile>/skills; the linter is the plugin's own.
+@test "bundled linter: a frozen task is found without LINT_TASKS_PY and without <profile>/skills" {
+  command -v python3 >/dev/null || skip "python3 unavailable"
+  f="$(_mk_task "$BATS_TEST_TMPDIR" T20260101-000001 1-2h)"
+  unset LINT_TASKS_PY
+  CCXP_PROFILE_DIR="$BATS_TEST_TMPDIR/empty-profile" run lint_frozen_is_frozen "$f" "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 0 ]
+}
+
+@test "a probe that could not run says so (still claimable)" {
+  f="$(_mk_task "$BATS_TEST_TMPDIR" T20260101-000001 1-2h)"
+  LINT_TASKS_PY="$BATS_TEST_TMPDIR/no-such-linter.py" run lint_frozen_is_frozen "$f"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not checked"* ]]
+  printf 'raise SystemExit(2)\n' > "$BATS_TEST_TMPDIR/broken.py"
+  LINT_TASKS_PY="$BATS_TEST_TMPDIR/broken.py" run lint_frozen_is_frozen "$f"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not checked"* ]]
+}
+
+# A warning line names the file too, and comes before the verdict.
+@test "real lint: a frozen task with a warning is still frozen" {
+  command -v python3 >/dev/null || skip "python3 unavailable"
+  f="$(_mk_task "$BATS_TEST_TMPDIR" T20260101-000001 1-2h)"
+  sed -i.bak 's/^status: Open/status: Open\nneeds: [human]/' "$f"
+  grep -q '^needs:' "$f"
+  run lint_frozen_is_frozen "$f" "$BATS_TEST_TMPDIR"
+  [ "$status" -eq 0 ]
+}
+
+# T20261230-204727: only a repository whose CI runs the task lint can reject a claim PR.
+@test "a repository freezes a task only when its workflows run the task lint" {
+  command -v python3 >/dev/null || skip "python3 unavailable"
+  local repo="$BATS_TEST_TMPDIR/repo"
+  git init -q "$repo"
+  f="$(_mk_task "$repo" T20260101-000001 1-2h)"
+  run lint_frozen_is_frozen "$f" "$repo"
+  [ "$status" -eq 1 ]
+  mkdir -p "$repo/.github/workflows"
+  echo 'uses: acme/x/actions/lint-tasks@main' > "$repo/.github/workflows/tests.yml"
+  run lint_frozen_is_frozen "$f" "$repo"
+  [ "$status" -eq 0 ]
+}

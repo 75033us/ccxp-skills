@@ -74,13 +74,25 @@ _session_token() {
   printf '%s' "${SESSION_TOKEN:-${PROJECT_PAT:-${GH_TOKEN:-}}}"
 }
 
+# _session_gh <args>: bare gh (on the owner's machine the ccxp-gh link picks the account) with the board
+# token, when one is set. A call that token is refused is made again as gh's own account: a token for the
+# Project board reads no pull request and writes no issue. Every write made here only sets a value, so
+# making it twice is safe. The first answer is held back: gh prints an error body on stdout.
 _session_gh() {
-  # Bare `gh`: on the owner's machine the ccxp-gh link picks the account under
-  # ~/workspace; elsewhere (a GHA runner) it is the real gh with one token.
-  local tok
+  local tok out rc=0
   tok="$(_session_token)"
-  if [ -n "$tok" ]; then GH_TOKEN="$tok" gh "$@"; else gh "$@"; fi
+  [ -n "$tok" ] || { gh "$@"; return; }
+  out="$(mktemp "${TMPDIR:-/tmp}/session-gh.XXXXXX")" || return 1
+  # ask again without the refused token: a different GH_TOKEN stays (on a runner it is the only login)
+  GH_TOKEN="$tok" gh "$@" > "$out" 2>/dev/null \
+    || { ([ "${GH_TOKEN:-}" != "$tok" ] || unset GH_TOKEN; gh "$@") > "$out" || rc=$?; }
+  cat "$out"
+  rm -f "$out"
+  return "$rc"
 }
+
+# _session_pr_view <pr> <args>
+_session_pr_view() { _session_gh pr view "$@" 2>/dev/null; }
 
 # --- Identity -----------------------------------------------------------
 
@@ -273,7 +285,7 @@ session_pr_task_id() {
   #   2. Branch name pattern `t<8-digit-date>-<id>` (tracked-task convention)
   #   3. PR commit messageHeadline scan for a `(T<id>)`-parenthesized or
   #      leading `T<id>:` mention — NOT any bare `T<id>` substring. A bare
-  #      substring also matches a task ID mentioned as *data* (e.g. /task top's
+  #      substring also matches a task ID mentioned as *data* (e.g. /task queue's
   #      own `docs(queue): move T<id> to the top` reorder commit), which is
   #      not the same as "this commit implements/closes that task"
   #      (T20260925-332662). SESSION_PR_TASK_ID_NO_COMMITS=1 skips this signal:
@@ -281,23 +293,25 @@ session_pr_task_id() {
   #      carries old headlines of other tasks (T20261214-375954).
   # Echoes the task ID (e.g. T20260515-171645) or empty string. Quiet on
   # miss — callers decide what to do when correlation fails.
-  local pr="$1" tid
+  # Returns 3, with nothing on stdout, when a read it needed failed: that is
+  # not a PR without a task, and a gate must not treat it as one (T20261230-204727).
+  local pr="$1" tid out
   [ -z "$pr" ] && return 0
   # Anchor to a `Task:`-prefixed line, not the first T-id anywhere in the body —
   # a prose mention earlier in the body (e.g. a "Doc updates: T… warm-up gap"
   # bullet) must not win over the deliberate Task: link (T20260718-160579:
   # a PR body can mention several unrelated T-ids before the actual Task:
   # line).
-  tid="$(_session_gh pr view "$pr" --json body --jq .body 2>/dev/null \
-    | grep -iE '^[[:space:]]*Task:' \
+  out="$(_session_pr_view "$pr" --json body --jq .body)" || return 3
+  tid="$(printf '%s\n' "$out" | grep -iE '^[[:space:]]*Task:' \
     | grep -oE 'T[0-9]{8}-[0-9]+' | head -1)"
   if [ -z "$tid" ]; then
-    tid="$(_session_gh pr view "$pr" --json headRefName --jq .headRefName 2>/dev/null \
-      | grep -oE '^t[0-9]{8}-[0-9]+' | head -1 | sed 's/^t/T/')"
+    out="$(_session_pr_view "$pr" --json headRefName --jq .headRefName)" || return 3
+    tid="$(printf '%s\n' "$out" | grep -oE '^t[0-9]{8}-[0-9]+' | head -1 | sed 's/^t/T/')"
   fi
   if [ -z "$tid" ] && [ "${SESSION_PR_TASK_ID_NO_COMMITS:-0}" != 1 ]; then
-    tid="$(_session_gh pr view "$pr" --json commits --jq '.commits[].messageHeadline' 2>/dev/null \
-      | grep -oE '\(T[0-9]{8}-[0-9]+\)|^T[0-9]{8}-[0-9]+:' \
+    out="$(_session_pr_view "$pr" --json commits --jq '.commits[].messageHeadline')" || return 3
+    tid="$(printf '%s\n' "$out" | grep -oE '\(T[0-9]{8}-[0-9]+\)|^T[0-9]{8}-[0-9]+:' \
       | grep -oE 'T[0-9]{8}-[0-9]+' | head -1)"
   fi
   printf '%s' "$tid"

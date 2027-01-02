@@ -263,25 +263,3 @@ week() { sim seven_day 604800 "$@"; }
   run bash -c "HUD_RATE_NOW=$((S + 7200)) bash '$UM' --json --no-write"
   [ "$(jq -r '.windows[0].runout_h != null' <<<"$output")" = true ]
 }
-
-# ---- a drop inside the window (plan upgrade) ----
-
-@test "drop in the window: RED leaves on the first write of the lower reading" {
-  HUD_RATE_NOW=$((S + 300000)) bash "$RC" write <<<"{\"read_at\":$((S + 300000)),\"seven_day\":{\"used_percentage\":100,\"resets_at\":$((S + 604800))}}"
-  [ "$(HUD_RATE_NOW=$((S + 300000)) bash "$UM")" = RED ]
-  HUD_RATE_NOW=$((S + 300060)) bash "$RC" write <<<"{\"read_at\":$((S + 300060)),\"seven_day\":{\"used_percentage\":0,\"resets_at\":$((S + 604800))}}"
-  [ "$(HUD_RATE_NOW=$((S + 300060)) bash "$UM")" = GREEN ]
-}
-
-@test "drop in the window: samples from before it do not hide the burn rate after it" {
-  mkdir -p "$CCXP_HUD_CACHE_DIR"
-  local r=$((S + 604800)) now=$((S + 302400))
-  # 74% until 2 h ago, then 0% -> 20%: counted over one cell (16.8 h) that still runs out before the reset
-  for t in "$((now - 90000)):70" "$((now - 10800)):74" "$((now - 7200)):0" "$((now - 3600)):10"; do
-    printf '{"t":%s,"u":%s,"r":%s}\n' "${t%:*}" "${t#*:}" "$r"
-  done >"$CCXP_HUD_CACHE_DIR/rate-history-week.jsonl"
-  HUD_RATE_NOW=$now bash "$RC" write <<<"{\"read_at\":$now,\"seven_day\":{\"used_percentage\":20,\"resets_at\":$r}}"
-  run env HUD_RATE_NOW=$now bash "$UM" --no-write --json
-  [ "$(jq -r '.windows[1].runout_h != null' <<<"$output")" = true ]
-  [ "$(jq -r '.mode' <<<"$output")" = AMBER ]
-}

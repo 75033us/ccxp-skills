@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import io
 import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -192,6 +194,39 @@ class MainCliTest(unittest.TestCase):
                 rc = li.main(["--changed", str(f)])
             self.assertEqual(rc, 1)
 
+    def test_a_credential_is_named_but_never_printed(self):
+        """The output goes to transcripts and public CI logs (T20261230-407320)."""
+        for token in ("gh" + "p_" + "q1W2" * 9, "AK" + "IA" + "Q1W2E3R4" * 2):
+            for extra in ([], ["--fix"]):
+                with tempfile.TemporaryDirectory() as d:
+                    f = Path(d) / "doc.md"
+                    f.write_text(f"key: {token}\n", encoding="utf-8")
+                    out = io.StringIO()
+                    with patch.dict(os.environ, {}, clear=True), redirect_stdout(out):
+                        rc = li.main(["--changed", str(f), *extra])
+                    self.assertEqual(rc, 1)
+                    self.assertIn("credential-token", out.getvalue())
+                    self.assertIn(token[:4], out.getvalue())
+                    self.assertNotIn(token[:9], out.getvalue())
+
+    def test_fine_grained_and_gitlab_tokens_are_found(self):
+        """T20261231-333234: the classic shape was the only GitHub one."""
+        for token in ("github_" + "pat_11ABCDEFG0" + "q1W2" * 8, "gl" + "pat-Ab12Cd34Ef56Gh78Ij90"):
+            findings = li.find_structural(f"key: {token}\n")
+            self.assertEqual([f.category for f in findings], ["credential-token"], token[:4])
+        self.assertEqual(li.find_structural("the github_pat_ prefix, or glpat- in prose\n"), [])
+
+    def test_a_denylist_file_that_cannot_be_read_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "doc.md"
+            f.write_text("nothing here\n", encoding="utf-8")
+            out = io.StringIO()
+            with patch.dict(os.environ, {"INTERNAL_IDENTIFIERS_FILE": str(Path(d) / "absent")}, clear=True), \
+                    redirect_stdout(out):
+                rc = li.main(["--changed", str(f)])
+            self.assertEqual(rc, 2)
+            self.assertIn("cannot be read", out.getvalue())
+
     def test_changed_mode_clean_file_passes(self):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "doc.md"
@@ -221,7 +256,7 @@ class MainCliTest(unittest.TestCase):
             self.assertIn("your-org/hub-repo", f.read_text(encoding="utf-8"))
 
     def test_no_own_repo_exclusion_flag_disables_the_exclusion(self):
-        # Regression for the /task migrate integration bug found in
+        # Regression for the /task send integration bug found in
         # independent review of PR #104: main()'s own_slug is computed
         # from repo_path, which defaults to "." -- when invoked from
         # migrate.sh's cwd (the SOURCE repo being migrated OUT of), that

@@ -8,11 +8,12 @@
 #             left; the id is matched exactly (T1 never matches T10, and a short
 #             id never matches a longer T<8 digits>-<6 digits> id)
 #   committed the journal file has no unstaged/staged-but-uncommitted edits
-#   rename    the move is not a bare 100% rename vs <ref> (default main; skipped
+#   rename    the move is not a bare 100% rename vs <ref> (default origin/<default>, else main; skipped
 #             when <ref> does not resolve, e.g. after the merge on main)
 #   status    frontmatter `status: Done`
 #   claim     frontmatter `claimed_by:` absent or empty (body text is ignored)
 #   closed    a `## Closed (` section exists
+#   queue     dev/TODO/queue.md at HEAD has no row left for the id
 #   quality   when dev/quality/metrics.jsonl at HEAD has a record for the id whose
 #             delta regressed, the `## Closed (` section carries a
 #             `- Quality regression ...: <explanation>` line (skipped when there is
@@ -26,7 +27,7 @@ set -uo pipefail
 
 usage() { echo "usage: verify-close.sh <task-id> [--base <ref>]" >&2; exit 2; }
 
-id="" base=main
+id="" base=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --base) [ $# -ge 2 ] || usage; base="$2"; shift 2 ;;
@@ -63,6 +64,9 @@ todo="$(matching dev/TODO/)"
 journal="$(matching dev/JOURNAL/)"
 [ -z "$todo" ] || fail moved "still in dev/TODO ($(echo $todo)); the close must move it to dev/JOURNAL"
 n="$(printf '%s' "$journal" | grep -c . || true)"
+if git show HEAD:dev/TODO/queue.md 2>/dev/null | grep -q "^- \[${id}\]"; then
+  fail queue "dev/TODO/queue.md still has a row for $id; remove it in the close commit: bash $(cd "$(dirname "${BASH_SOURCE[0]}")/../../_queue" && pwd)/queue.sh remove dev/TODO/queue.md $id && git add dev/TODO/queue.md"
+fi
 file=""
 if [ "$n" = 0 ]; then
   fail moved "no dev/JOURNAL file for $id at HEAD"
@@ -75,6 +79,10 @@ fi
 if [ -n "$file" ]; then
   [ -z "$(git status --porcelain -- "$file" 2>/dev/null)" ] \
     || fail committed "$file has uncommitted edits; the committed blob is not what you wrote (git add it)"
+  if [ -z "$base" ]; then
+    base="$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)"
+    git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1 || base=main
+  fi
   if git rev-parse --verify -q "$base^{commit}" >/dev/null 2>&1 \
      && git diff -M --name-status "$base...HEAD" 2>/dev/null | grep -qE "^R100[[:space:]].*[[:space:]]${file}\$"; then
     fail rename "$file is a bare 100% rename vs $base: the Closed section and status edit never reached the commit"

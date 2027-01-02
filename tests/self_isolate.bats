@@ -104,11 +104,41 @@ setup() {
 @test "release removes worktree" {
   cd "$CLONE"
   p="$(bash "$SI" acquire T1 demo 2>/dev/null)"
-  echo dirty > "$p/new.txt"
   run bash "$SI" release "$p"
   [ "$status" -eq 0 ]
   [ ! -d "$p" ]
   [ "$(git worktree list | wc -l)" -eq 1 ]
+}
+
+@test "release refuses a main clone, ignored files and all, and moves nothing (T20261231-959746)" {
+  printf '#!/usr/bin/env bash\necho "$*" >> "%s"\nexit 1\n' "$BATS_TEST_TMPDIR/trash.log" > "$BATS_TEST_TMPDIR/trash-stub.sh"
+  echo secret.txt >> "$CLONE/.git/info/exclude"
+  echo x > "$CLONE/secret.txt"
+  cd "$CLONE"
+  p="$(bash "$SI" acquire T1 demo 2>/dev/null)"
+  for from in "$CLONE" "$p"; do
+    cd "$from"
+    run env CCXP_TRASH_SH="$BATS_TEST_TMPDIR/trash-stub.sh" bash "$SI" release "$CLONE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"main working tree"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/trash.log" ]
+    [ -f "$CLONE/a.txt" ] && [ -d "$p" ]
+  done
+  # a git hook in a linked worktree exports GIT_DIR, which would answer for the worktree
+  run env GIT_DIR="$CLONE/.git/worktrees/t1-demo" CCXP_TRASH_SH="$BATS_TEST_TMPDIR/trash-stub.sh" bash "$SI" release "$CLONE"
+  [ "$status" -eq 1 ]
+  [ ! -e "$BATS_TEST_TMPDIR/trash.log" ]
+}
+
+@test "release keeps a worktree git cannot read, and does not call it a main one (T20261231-959746)" {
+  cd "$CLONE"
+  p="$BATS_TEST_TMPDIR/outside"
+  git worktree add -q "$p" -b broken
+  echo "gitdir: $BATS_TEST_TMPDIR/nowhere" > "$p/.git"
+  run bash "$SI" release "$p"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"cannot read"* ]] && [[ "$output" != *"main working tree"* ]]
+  [ -d "$p" ]
 }
 
 @test "release is idempotent" {
@@ -164,7 +194,7 @@ setup() {
 }
 
 @test "land, stage, claim, release and ipm call the helper on their write path" {
-  for f in pr/verbs/land.md task/verbs/stage.md task/verbs/claim.md task/verbs/release.md ipm/SKILL.md; do
+  for f in pr/verbs/land.md task/verbs/queue.md task/verbs/claim.md ipm/SKILL.md; do
     grep -q '_worktree/self-isolate.sh isolated' "$REPO_ROOT/$f"
     grep -q '_worktree/self-isolate.sh acquire' "$REPO_ROOT/$f"
     grep -q '_worktree/self-isolate.sh release' "$REPO_ROOT/$f"
@@ -172,7 +202,7 @@ setup() {
 }
 
 @test "drive passes --no-isolate to its internal stage, claim and land calls" {
-  grep -q 'calls to `/task stage`, `/task claim` and `/pr land` pass `--no-isolate`' "$REPO_ROOT/drive/SKILL.md"
+  grep -q 'calls to `/task queue`, `/task claim` and `/pr land` pass `--no-isolate`' "$REPO_ROOT/drive/SKILL.md"
 }
 
 @test "release removes the empty branch acquire created (T20261216-360417)" {
@@ -202,4 +232,12 @@ setup() {
   run bash "$SI" release "$p"
   [ "$status" -eq 0 ]
   git -C "$CLONE" show-ref -q --verify refs/heads/t1-demo
+}
+
+@test "acquire leaves the last exclude line whole when it has no newline (T20261230-172672)" {
+  printf 'secret.env' >"$CLONE/.git/info/exclude"
+  cd "$CLONE"
+  bash "$SI" acquire T1 demo >/dev/null 2>&1
+  grep -qxF 'secret.env' .git/info/exclude
+  grep -qxF '/.claude/worktrees/' .git/info/exclude
 }

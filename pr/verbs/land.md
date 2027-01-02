@@ -1,8 +1,16 @@
 > `<skills-root>` = this skill's "Base directory" minus its last component; substitute the literal path (`skill-conventions` §9).
 
-Group-Commit-PR — automates the branch workflow up to PR creation. Once the PR is open, hand off to the `/pr address` skill, which owns CI watching, Copilot review handling, pre-merge gating, and merge. Keeping the split clean means each skill has one job.
+Group-Commit-PR — automates the branch workflow up to PR creation. Once the PR is open, hand off to the `/pr address` skill, which owns CI watching, review handling, pre-merge gating, and merge. Keeping the split clean means each skill has one job.
 
-**Self-isolation (always).** Run `bash <skills-root>/_worktree/self-isolate.sh isolated [--no-isolate]`; on exit 1, `WORK=$(bash <skills-root>/_worktree/self-isolate.sh acquire $(date +%Y%m%d%H%M%S) land)` and run everything from `$WORK` (absolute paths; never fall back to this clone); first carry the changes over (`git diff origin/main --binary | git -C "$WORK" apply --index` covers committed and uncommitted work, plus `git ls-files -o --exclude-standard`; step 3 then renames the worktree branch), and tell the user the originals stay in the primary clone to discard; strip `--no-isolate` from the arguments first; after the merge `bash <skills-root>/_worktree/self-isolate.sh release "$WORK"`. `/drive` and `/task new` pass `--no-isolate`.
+**Self-isolation.** Run `assess` first (step 1), in this clone: it decides where the change goes.
+
+- A branch of your own that is not the default branch, and no `MERGED_PR=`: stay on it, in this clone (with `PR=<n>` it already has an open PR: never open a second).
+- Else (the default branch, detached HEAD where `assess` exits 2, or `MERGED_PR=`), a new branch is needed: run `bash <skills-root>/_worktree/self-isolate.sh isolated [--no-isolate]`. On exit 0 stay here (step 3 makes the branch). With `MERGED_PR=`, always acquire and carry, whatever it says.
+  - Acquire and carry (else on exit 1): `WORK=$(bash <skills-root>/_worktree/self-isolate.sh acquire $(date +%Y%m%d%H%M%S) land)`, then from this clone `bash <skills-root>/_worktree/self-isolate.sh carry "$WORK"`, adding `--since <MERGED_HEAD>` when `assess` printed it. Then run `assess` again in `$WORK` and act on that STATE (carried commits arrive staged, so it is `dirty`). Run everything else from `$WORK` (absolute paths; never fall back to this clone). Step 3 renames the worktree branch.
+  - `carry` stages only what this clone changed (commits, edits, new files) on the fetched default branch. Exit 1 names the clashing files: stop and report them. Never carry over with `git diff origin/<base>`: a clone that is behind would delete other people's work.
+  - Tell the user the originals stay in the primary clone to discard. After the merge, `bash <skills-root>/_worktree/self-isolate.sh release "$WORK"`.
+
+Strip `--no-isolate` from the arguments first. `/drive` and `/task new` pass it.
 
 ## Argument
 
@@ -23,15 +31,15 @@ Execute these steps in order. Stop and report if any step fails.
 The mechanical prep lives in `<skills-root>/gcpr/scripts/gcpr-prep.sh` (verbs below; the script never commits, pushes or opens a PR, those stay in this workflow). Run:
 
 ```bash
-bash <skills-root>/gcpr/scripts/gcpr-prep.sh assess      # prints STATE=, BRANCH=, AHEAD=, PR=; exit 0 = work to do, 3 = nothing to do, 2/4 = problem
+bash <skills-root>/gcpr/scripts/gcpr-prep.sh assess      # prints BRANCH=, BASE=, AHEAD=, PR= (open) or MERGED_PR= MERGED_HEAD=, STATE=; exit 0 = work to do, 3 = nothing to do, 2/4 = problem
 ```
 
-A clean tree doesn't mean there's nothing left to do: `assess` also checks whether the branch is ahead of `main` with committed work that has no PR yet. Act on `STATE`:
+A clean tree doesn't mean there's nothing left to do: `assess` also checks whether the branch is ahead of the fetched default branch with committed work that has no open PR. A closed or merged PR of the same branch does not count. Act on `STATE`:
 
 - **`clean-main`** (on `main`, nothing ahead) or **`clean-no-commits`** (feature branch, nothing ahead): genuinely nothing to do. Stop and tell the user "nothing to commit".
-- **`dirty`**: continue with steps 1.5-4.
-- **`ahead-no-pr`**: skip steps 2-4 (nothing to group/commit); run `secrets-check --base main` (step 2) over the committed work (it must come back clean), then step 5 (push), step 6 (create PR), step 7 (hand off to `/pr address`).
-- **`ahead-pr:<n>`**: don't create a duplicate. Report that PR's URL and hand off directly to `/pr address <n>`.
+- **`dirty`**: continue with steps 1.5-4. With `PR=<n>`: push to that branch (step 5), skip step 6, hand off `/pr address <n>`.
+- **`ahead-no-pr`**: skip steps 2-4 (nothing to group/commit). On the default branch, make the branch first (step 3): never push it. Then step 5 (gate and push), step 6 (create PR), step 7 (hand off to `/pr address`).
+- **`ahead-pr:<n>`**: don't create a duplicate. Gate and push (step 5), report that PR's URL and hand off directly to `/pr address <n>`.
 - **`unknown`** / exit 4 (the PR lookup failed) or exit 2: stop and report; never guess "no PR".
 
 ### 1.5 Doc-lint guard (pre-commit) — catch MD032 before docs reach `main`
@@ -56,10 +64,10 @@ Run `/check secrets` before pushing; advisory, report masked findings, never aut
 
 ### 1.7 Sensitivity check
 
-Run `bash <skills-root>/gcpr/scripts/gcpr-prep.sh sensitivity-check --base main [--message-file F]` (F = drafted commit/PR text). It scans added lines and commit messages against a private deny-list of customer/partner names: `SENSITIVE_NAMES_DENYLIST_FILE` (path) or `SENSITIVE_NAMES_DENYLIST` (same content inline); newline-separated, whole-word, case-insensitive.
+Run `bash <skills-root>/gcpr/scripts/gcpr-prep.sh sensitivity-check --base main [--message-file F]` (F = drafted commit/PR text). It scans added lines and commit messages against a private deny-list of customer/partner names: `SENSITIVE_NAMES_DENYLIST_FILE` (path) or `SENSITIVE_NAMES_DENYLIST` (same content inline); newline-separated, whole-word (a name inside Chinese, Japanese or Korean text is found too), case-insensitive.
 
 - Exit 1 prints `HIT <file:line>` and a count, never the term: alias the names (customer A / partner B), re-run, never quote the match.
-- No deny-list: warns and exits 0 (fail-soft); say so in the report.
+- No deny-list: warns and exits 0 (fail-soft); say so in the report. A configured list that cannot be read exits 2: a block, not a skip.
 
 ### 2. Group into logical commits
 
@@ -129,6 +137,14 @@ For each logical group:
 
 **Fresh base (d129):** `bash <skills-root>/_gh/fresh-base.sh check --rebase`; any non-zero exit means stop, never push stale.
 
+**Gate, every state, fail closed:** run it after the last commit; any non-zero exit means no push.
+
+```bash
+bash <skills-root>/gcpr/scripts/gcpr-prep.sh prepush --base <BASE from assess>
+```
+
+It checks every commit the push publishes, hand-made ones too (files and messages), for secrets and deny-listed names.
+
 Plain `git push`: the `ccxp-gh` link as `git` in `~/workspace/.bin` picks the account that has write access (outside `~/workspace` and in CI it is the real git):
 
 ```bash
@@ -141,8 +157,10 @@ git push -u origin <branch>
 - Write the Summary bullets and the Pre-merge / Post-merge checklists (your judgment) to temp files, then assemble the body mechanically:
 
   ```bash
-  bash <skills-root>/gcpr/scripts/gcpr-prep.sh body --summary-file S --pre P --post Q [--task-url URL] > body.md
+  bash <skills-root>/gcpr/scripts/gcpr-prep.sh body --summary-file S --pre P --post Q [--task-url URL] > "$BODY"
   ```
+
+  `S`, `P`, `Q` and `BODY` are files outside the work tree (`mktemp`): a stray file in `$WORK` keeps the worktree at release.
 
   It always emits both sections (an empty or absent file becomes `N/A`), puts `--task-url` first in the Summary and ends with the "Generated with" footer (`--footer TEXT` replaces it when the session specifies one, e.g. a leading robot emoji). Resulting format:
 
@@ -165,7 +183,7 @@ git push -u origin <branch>
   **Always include both `### Pre-merge` and `### Post-merge` sections** — even if one has no items (use "N/A"). This makes the intent explicit.
 
   **Rules for which section:**
-  - **Pre-merge**: CI checks, BATS tests, Copilot review, pipeline dry-runs on branch, code review items
+  - **Pre-merge**: CI checks, BATS tests, pipeline dry-runs on branch, code review items
   - **Post-merge**: New workflows (can't dispatch from branch), production pipeline runs, artifact verification on the package registry, end-to-end validation
 
 #### Cross-repo tasks
@@ -178,7 +196,8 @@ Task: https://github.com/<hub-owner>/<hub-repo>/blob/main/dev/TODO/T<id>-<slug>.
 
 Do not move the task file to JOURNAL in this PR — the task file lives in the hub repo, not this one. The `/drive` skill's Phase 7 opens a separate hub-repo PR for the journal move after this target PR merges.
 
-- Use: `gh pr create --title "..." --body-file body.md`
+- Write the title to a file `T` too, and gate title and body: `gcpr-prep.sh prepush --base <BASE> --message-file T --message-file "$BODY"`; any non-zero exit means no PR.
+- Use: `gh pr create --title "..." --body-file "$BODY"`
 
 ### 6.5 Task-file Status `Review` — do this before Step 4, not here
 
@@ -203,6 +222,6 @@ Once the PR is created, gcpr's job is done. Report to the user and explicitly ha
 - Number of commits
 - Current branch
 
-Then trigger `/pr address <pr-number>` to take over: that skill requests Copilot review, waits for CI, handles review comments, runs the pre-merge gate, and follows the tiered merge policy from `dev/guidelines.md`.
+Then trigger `/pr address <pr-number>` to take over: that skill has a fresh agent review the diff, waits for CI, handles review comments, runs the pre-merge gate, and follows the tiered merge policy from `dev/guidelines.md`.
 
-**Why the split:** gcpr owns the local-git-to-PR-creation path. Everything after PR creation — CI watching, Copilot requesting + waiting, comment handling, pre-merge gating, merge — is address-pr's responsibility. Keeping them separate means a failed review cycle doesn't re-run the commit/push machinery, and address-pr works equally well on PRs you opened via gcpr, the GitHub UI, or any other path.
+**Why the split:** gcpr owns the local-git-to-PR-creation path. Everything after PR creation — CI watching, the independent review, comment handling, pre-merge gating, merge — is address-pr's responsibility. Keeping them separate means a failed review cycle doesn't re-run the commit/push machinery, and address-pr works equally well on PRs you opened via gcpr, the GitHub UI, or any other path.

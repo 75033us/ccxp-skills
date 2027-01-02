@@ -38,12 +38,38 @@ Override: CCXP_ALLOW_SECRETS=1 (handled by secret-guard.sh) still runs this
 analyzer (--report-only) so the override log can name the rule ids.
 """
 import fnmatch
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+
+
+def load_heredocs():
+    sys.dont_write_bytecode = True  # never leave __pycache__ next to the hooks
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "heredocs.py")
+    spec = importlib.util.spec_from_file_location("heredocs", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+heredocs = load_heredocs()
+
+
+def load_lexer():
+    """rm-guard.py's shell lexer and analyzer (env-guard.py uses the same)."""
+    sys.dont_write_bytecode = True
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rm-guard.py")
+    spec = importlib.util.spec_from_file_location("rm_guard", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+rg = load_lexer()
 
 RULE_IDS = ("token-literal", "cmdline-secret", "echo-secret", "env-dump", "set-x-secret")
 
@@ -58,6 +84,7 @@ SAFE_SUFFIX = re.compile(r"_(?:FILE|PATH|NAME|ID|DIR|URL|VAR|ENV|LENGTH|LEN|COUN
 TOKEN_PATTERNS = [
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -94,6 +121,243 @@ ECHO_CMD = re.compile(r"\s*(?:echo|printf)\b")
 PRINTING_SINK = re.compile(r"\s*(?:cat|sed|tee|base64|xxd|od|head|tail|less|more|awk|cut|tr|rev|nl|hexdump)\b")
 ENV_FILE_CMD = re.compile(r"\s*(?:cat|head|tail|less|more|bat|grep|egrep|rg|sed|awk)\b")
 ENV_FILE_ARG = re.compile(r"(?:^|\s)(?:<\s*)?(?:\S*/)?\.env(?:\.(?!tpl\b|example\b|sample\b|template\b)[A-Za-z0-9_-]+)?(?=\s|$)")
+ENV_FILE_NAME = re.compile(r"\.env(?:\.(?!(?:tpl|example|sample|template)$)[A-Za-z0-9_-]+)?$")
+
+
+GREPS = ("grep", "egrep", "fgrep", "rg")
+# a grep pattern that can match a key name and its = but nothing of the value
+NAMES_ONLY = re.compile(r"\^(?:\[\^=\]|\[[A-Za-z0-9_-]+\]|\$\{?\w+\}?|\w+)[*+]?=?$")
+# a sed or awk program that keeps the key and drops or replaces the value
+NAMES_SED = re.compile(r"s(.)=\.\*\1(?:(?!\1)[^&\\\n])*\1[gp]*$")
+NAMES_AWK = re.compile(r"\{\s*print \$1;?\s*\}$")
+READERS = GREPS + ("cat", "tac", "nl", "head", "tail", "less", "more", "bat", "sed", "awk")
+# what a pipeline may pass through on its way to a stage that shows no value
+PASS_THROUGH = GREPS + ("sort", "uniq", "tr", "head", "tail", "sed", "cut", "awk", "rev", "column", "paste")
+# options that take the next word as their value
+VALUE_OPTS = {
+    "grep": "efABCmdD", "egrep": "efABCmdD", "fgrep": "efABCmdD", "rg": "efgtTABCmrEMdj",
+    "sed": "ef", "awk": "fvF", "head": "nc", "tail": "nc", "cut": "bcdf",
+}
+VALUE_LONG = ("--regexp", "--file", "--after-context", "--before-context", "--context",
+              "--max-count", "--glob", "--iglob", "--type", "--type-not", "--expression",
+              "--include", "--exclude", "--exclude-dir", "--label", "--max-depth", "--maxdepth",
+              "--sort", "--sortr", "--type-add", "--delimiter", "--fields")
+# rg only: for grep, --color takes no separate word
+RG_LONG = ("--color", "--colors", "--max-columns", "--max-filesize", "--threads", "--replace",
+           "--encoding")
+# where stdout still reaches the transcript
+TERMINAL = re.compile(r"[0-9]+|-|/dev/(?:stdout|stderr|tty|fd/.*)|/proc/self/fd/.*|")
+# a <( ) that source, `.` or the input of a read loop takes in is not printed
+TAKEN_IN = re.compile(r"((?:\b(?:done|mapfile|readarray|read)\b[^|;&\n<]*<\s*)"
+                      r"|(?:(?:^|[;&|{\n]|\bthen\s|\bdo\s)[ \t]*(?:source|\.)[ \t]+))<\(")
+OPENERS = {"{": "}", "(": ")", "if": "fi", "for": "done", "select": "done", "while": "done",
+           "until": "done", "case": "esac"}
+
+
+def read_words(base, args):
+    """(operands, flags, (option, value) pairs) of a reading command."""
+    operands, flags, values, i, options = [], set(), [], 0, True
+    takes = VALUE_OPTS.get(base, "")
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if options and a == "--":
+            options = False
+        elif options and a.startswith("--"):
+            name, eq, value = a.partition("=")
+            flags.add(name)
+            if (name in VALUE_LONG or base == "rg" and name in RG_LONG) and not eq:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            values.append((name, value))
+        elif options and a.startswith("-") and len(a) > 1:
+            for k, letter in enumerate(a[1:], 1):
+                flags.add("-" + letter)
+                if letter in takes:
+                    value = a[k + 1:]
+                    if not value and i < len(args):
+                        value = args[i]
+                        i += 1
+                    values.append(("-" + letter, value))
+                    break
+        else:
+            operands.append(a)
+    return operands, flags, values
+
+
+def pattern_in_option(values):
+    return any(n in ("-e", "-f", "--regexp", "--file", "--expression") for n, _ in values)
+
+
+def names_only(base, args):
+    """True when the command prints keys and nothing of the values."""
+    operands, flags, values = read_words(base, args)
+    given = pattern_in_option(values)
+    if base in GREPS:
+        return "-o" in flags and not given and bool(operands) and bool(NAMES_ONLY.match(operands[0]))
+    if base == "cut":
+        opts = dict((n.replace("--fields", "-f").replace("--delimiter", "-d"), v) for n, v in values)
+        return opts.get("-f") == "1" and opts.get("-d") == "=" and "--complement" not in flags
+    if base == "sed":
+        if "-f" in flags or "--file" in flags:
+            return False
+        programs = [v for n, v in values if n in ("-e", "--expression")] or operands[:1]
+        return bool(programs) and all(NAMES_SED.match(p) for p in programs)
+    if base == "awk":
+        return ("-F", "=") in values and bool(operands) and bool(NAMES_AWK.match(operands[0]))
+    return False
+
+
+def shows_no_value(base, args):
+    """A pipe stage whose output tells nothing of the values it was fed."""
+    if base == "wc":
+        return True
+    if base in GREPS and read_words(base, args)[1] & {"-q", "-c", "-l", "--quiet", "--count"}:
+        return True
+    return names_only(base, args)
+
+
+def env_files_read(base, args):
+    """The env files a reading command would print, by its words with the quotes removed."""
+    operands, flags, values = read_words(base, args)
+    globbed = []
+    if base in GREPS:
+        quiet = {"-q", "-c", "-l", "--quiet", "--silent", "--count", "--files-with-matches",
+                 "--files-without-match"}
+        if base != "rg":
+            quiet.add("-L")
+        if flags & quiet:
+            return []  # says yes, no, a count or a file name: never a line
+        globbed = [v for n, v in values if n in ("--include", "--glob", "--iglob", "-g")]
+    if (base == "sed" and any(f == "-i" or f.startswith("--in-place") for f in flags)
+            and not any("/dev/std" in a for a in args)):
+        return []  # edits the file, prints nothing of it
+    if names_only(base, args):
+        return []  # the way the keys of two env files are compared
+    if base in GREPS + ("sed", "awk") and not pattern_in_option(values):
+        operands = operands[1:]  # the first word is the pattern or the program, not a file
+    return [a for a in operands + globbed if ENV_FILE_NAME.match(os.path.basename(a))]
+
+
+class EnvFileReads(rg.Analyzer):
+    """Every command the line runs, as the shell reads it. What a command reads counts when
+    its output reaches the transcript; a substitution counts when an echo prints it."""
+
+    def __init__(self):
+        super().__init__()
+        self.found = False
+        self.unseen = 0  # inside a command whose output does not reach the transcript
+
+    def subshell(self, st):
+        inner = super().subshell(st)
+        inner.captured = True
+        return inner
+
+    def analyze_text(self, text, st, depth=0):
+        if getattr(st, "captured", False) or depth > rg.MAX_DEPTH:
+            return
+        cmds = rg.parse(TAKEN_IN.sub(r"\1$(", text))
+        self.mark(cmds)
+        self.run_cmds(cmds, st, depth)
+
+    def stage(self, cmd):
+        """(name, arguments) of a pipe stage."""
+        words = self.strip_prefix(cmd.words, rg.State(None))[0]
+        if not words:
+            return "", []
+        return os.path.basename(words[0].source()), [w.source() for w in words[1:]]
+
+    @staticmethod
+    def to_file(cmd):
+        return cmd.stdout_to is not None and not TERMINAL.fullmatch(cmd.stdout_to.source())
+
+    def pipes(self, cmds):
+        """For each command: is its output piped on, to a stage that hides it, to one that
+        prints it. Read from the last stage back, so that a long pipeline stays quick."""
+        piped = [c.sep in ("|", "|&") for c in cmds[1:]] + [False]
+        hides, prints = [False] * len(cmds), [False] * len(cmds)
+        for i in reversed(range(len(cmds) - 1)):
+            if not piped[i]:
+                continue
+            base, args = self.stage(cmds[i + 1])
+            quiet = shows_no_value(base, args)
+            hides[i] = quiet or (base in PASS_THROUGH and (self.to_file(cmds[i + 1]) or hides[i + 1]))
+            prints[i] = prints[i + 1] or (bool(PRINTING_SINK.match(base)) and not quiet)
+        return piped, hides, prints
+
+    def mark(self, cmds):
+        """Set .unseen where the output is not shown, .quiet_echo where an echo's is not."""
+        opened = []  # (the closing word, index) of the groups still open
+        piped, hides, prints = self.pipes(cmds)
+        for i, cmd in enumerate(cmds):
+            marker = not cmd.words
+            words = [cmd.sep] if marker else self.keywords(cmd)
+            opened += [(OPENERS[w], i) for w in words if w in OPENERS]
+            hidden = self.to_file(cmd) or hides[i]  # of a command, or of the group it ends
+            closed = [w for w in words if opened and w == opened[-1][0]]
+            for _ in closed:
+                start = opened.pop()[1]
+                if hidden:
+                    for inside in cmds[start:i + 1]:
+                        inside.unseen = inside.quiet_echo = True
+            if hidden and not closed:
+                cmd.unseen = True
+            # an echo handed to a pipe is printed only by a stage that prints what it gets
+            if self.to_file(cmd) or (piped[i] and not prints[i]):
+                cmd.quiet_echo = True
+
+    def run_cmd(self, cmd, st, depth, fed_text):
+        words = self.strip_prefix(cmd.words, st.copy())[0]
+        fed = [w.source() for op, w in cmd.redirects if op in ("<", "<>")]
+        unseen = bool(getattr(cmd, "unseen", False))
+        if not self.unseen and not unseen:
+            self.look(words, st, fed)
+        if not self.unseen and not getattr(cmd, "quiet_echo", False):
+            self.look_substituted(words, cmd)
+        self.unseen += unseen
+        try:
+            super().run_cmd(cmd, st, depth, fed_text)
+        finally:
+            self.unseen -= unseen
+
+    def look_substituted(self, words, cmd):
+        """An echo, a printf or a `cat <<<` that prints a $( ) which reads an env file."""
+        base = os.path.basename(words[0].source()) if words else ""
+        printed = []
+        if base in ("echo", "printf"):
+            printed = [inner for w in words[1:] for inner in w.subs]
+        elif base == "cat":
+            printed = [inner for op, w in cmd.redirects if op == "<<<" for inner in w.subs]
+        for inner in printed:
+            # `$(< file)` has no command word: it is the file's text
+            if reads_env_file("cat " + inner if inner.lstrip().startswith("<") else inner):
+                self.found = True
+
+    def look(self, words, st, fed):
+        words = self.strip_prefix(words, st.copy())[0]
+        if not words:
+            return
+        base = os.path.basename(words[0].source())
+        if base in rg.WRAPPERS:
+            rest = self.strip_wrapper(base, words[1:], st)
+            if rest:
+                self.look(rest, st, fed)
+        elif base in READERS and (env_files_read(base, [w.source() for w in words[1:]])
+                                  or any(ENV_FILE_NAME.match(os.path.basename(f)) for f in fed)):
+            self.found = True
+
+
+def reads_env_file(script):
+    """True when a command of script prints an env file. Text the lexer cannot read falls
+    back to the plain pattern, statement by statement."""
+    try:
+        an = EnvFileReads()
+        an.analyze_text(script, rg.State(None))
+        return an.found
+    except Exception:
+        code = split_heredocs(script)[0]
+        return any(ENV_FILE_CMD.match(s) and ENV_FILE_ARG.search(s)
+                   for s in (x.strip() for x in split_stages(code, pipes=False)))
 
 
 def mask(v, token_shaped=False):
@@ -108,9 +372,19 @@ def split_heredocs(cmd):
 
     Bodies are data (an apostrophe there would confuse quoting), so the main scan skips them.
     """
-    lines = cmd.split("\n")
+    code, _, bodies = heredocs.read(cmd, comments=False)
+    return code, bodies
+
+
+# any `<<word`, quoted or not: a heredoc inside a quoted -c script is one for the inner shell
+ANY_HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def loose_heredocs(cmd):
+    """Read line by line, whatever the quotes: (the other lines, the bodies). Only ever used to
+    scan more text, never to skip any."""
     out, bodies, term, cur = [], [], None, []
-    for line in lines:
+    for line in cmd.split("\n"):
         if term is not None:
             if line.strip() == term:
                 term = None
@@ -120,16 +394,12 @@ def split_heredocs(cmd):
                 cur.append(line)
             continue
         out.append(line)
-        m = re.search(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
-        if m and "<<<" not in line[m.start():m.start() + 3]:
+        m = ANY_HEREDOC.search(line)
+        if m:
             term = m.group(2)
     if term is not None and cur:
         bodies.append("\n".join(cur))
     return "\n".join(out), bodies
-
-
-def strip_heredocs(cmd):
-    return split_heredocs(cmd)[0]
 
 
 # A stage that runs a script: a shell, source/., an interpreter anywhere in it (sudo bash, ssh h bash), or a path executed directly.
@@ -195,8 +465,11 @@ def secret_var(text):
     return None
 
 
-def analyze(cmd):
-    """Return a list of (rule_id, masked_value) findings for one command string."""
+def analyze(cmd, loosely=True):
+    """Return a list of (rule_id, masked_value) findings for one command string.
+
+    loosely: also scan what loose_heredocs takes for a body; not again inside such a text,
+    where each `<<<word` line would call for one more level."""
     out = []
 
     def add(rule, val, token_shaped=False):
@@ -209,15 +482,19 @@ def analyze(cmd):
             add("token-literal", m.group(0), True)
 
     body, bodies = split_heredocs(cmd)
-    if bodies and runs_script(body):
-        # A heredoc the same command runs (bash <<EOF, or written to a file then run) is a script:
-        # scan its body like a command. Prose heredocs (cat > notes.md <<EOF) stay data.
-        for text in bodies:
-            for item in analyze(text):
-                if item not in out:
-                    out.append(item)
+    # A heredoc the same command runs (bash <<EOF, or written to a file then run) is a script:
+    # scan its body like a command. Prose heredocs (cat > notes.md <<EOF) stay data.
+    scripts = [(text, loosely) for text in bodies] if bodies and runs_script(body) else []
+    if loosely:
+        loose_code, loose = loose_heredocs(cmd)
+        if loose != bodies and runs_script(loose_code):
+            scripts += [(text, False) for text in loose if text not in bodies]
+    for text, again in scripts:
+        for item in analyze(text, again):
+            if item not in out:
+                out.append(item)
 
-    for m in NAMED_LITERAL.finditer(body):
+    for m in NAMED_LITERAL.finditer(heredocs.read(cmd)[0]):  # comments too: a literal leaks there
         name, val = m.group(1), m.group(3)
         if (STRONG_NAME_RE.search(name) and not SAFE_SUFFIX.search(name)
                 and re.search(r"\d", val) and re.search(r"[A-Za-z]", val)):
@@ -275,8 +552,9 @@ def analyze(cmd):
         m = re.match(r"printenv\s+([A-Za-z_][A-Za-z0-9_]*)\s*$", s)
         if m and SECRET_NAME_RE.search(m.group(1)) and not SAFE_SUFFIX.search(m.group(1)):
             add("env-dump", m.group(1))
-        if ENV_FILE_CMD.match(s) and ENV_FILE_ARG.search(s):
-            add("env-dump", ".env")
+
+    if reads_env_file(cmd):
+        add("env-dump", ".env")
 
     m = re.search(r"(?<![\w-])(?:set\s+-[a-zA-Z]*x|set\s+-o\s+xtrace|(?:ba|z)?sh\s+(?:-\S+\s+)*-[a-zA-Z]*x)\b", body)
     if m:

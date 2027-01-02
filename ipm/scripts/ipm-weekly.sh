@@ -13,7 +13,7 @@
 #     - Task cells are `[T<id>](<issue url>) — <title>` (taskid-mdlink); Status, Est and Deadline
 #       come from the task's frontmatter (`—` when empty); rows follow queue.md order, a task not
 #       listed there goes last in the order given.
-#     - A `/task stage` stub (`**Status**: Pre-IPM staging`) is revised in place: the marker is
+#     - A `/task queue` stub (`**Status**: Pre-IPM staging`) is revised in place: the marker is
 #       dropped, its `## Candidates` kept. No stub: the file is created. A committed file is
 #       refused (exit 4) unless --replace.
 #     - `scheduled: <scheduled>` is always overwritten on each --commit task (carry-over, pick,
@@ -32,18 +32,6 @@ _IPM_WEEKLY_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_IPM_WEEKLY_DIR/ipm-cut.sh"
 # shellcheck source=/dev/null
 source "$_IPM_WEEKLY_DIR/../../_taskid/url.sh"
-
-# url.sh derives owner/repo by stripping up to `github.com`, so an SSH host alias remote
-# (git@github-work:owner/repo) comes out whole and the link falls back to a broken search URL.
-# Take the last two path segments of origin instead; the same for every remote spelling.
-function taskid-repo-slug() {
-  local url repo rest owner
-  url="$(git -C "${TASKID_REPO:-.}" remote get-url origin 2>/dev/null)" || return 1
-  url="${url%.git}"; url="${url%/}"
-  repo="${url##*/}"; rest="${url%/*}"; owner="${rest##*[/:]}"
-  [ -n "$owner" ] && [ -n "$repo" ] && [ "$owner" != "$rest" ] || return 1
-  printf '%s/%s\n' "$owner" "$repo"
-}
 
 # need <count> <flag> "$@": fail unless "$@" holds at least <count> words.
 function _ipm_weekly_need() {
@@ -77,7 +65,7 @@ function _ipm_weekly_order() {
   done | sort -n -k1,1 -k2,2 | cut -f3-
 }
 
-# The `/task stage` stub marker line, as _ipm/current.sh reads it but anchored to the header line.
+# The `/task queue` stub marker line, as _ipm/current.sh reads it but anchored to the header line.
 _IPM_WEEKLY_MARKER='^\*\*Status\*\*:.*Pre-IPM staging'
 
 # Exit 2 on a repeated --commit or --cut id, or one id both committed and cut.
@@ -163,7 +151,8 @@ function _ipm_weekly_render() {
     }
   done
   [ "$missing" -eq 0 ] || return 3
-  taskid-repo-slug >/dev/null || { echo "ipm-weekly: cannot read owner/repo from this repo's origin remote (links need it)" >&2; return 3; }
+  remote-slug "$(git -C "${TASKID_REPO:-.}" remote get-url origin 2>/dev/null)" >/dev/null \
+    || { echo "ipm-weekly: cannot read owner/repo from this repo's origin remote (links need it)" >&2; return 3; }
 
   local friday out state="created" had_stub=0
   friday="$(_ipm_cut_add_days "$scheduled" 4)"
